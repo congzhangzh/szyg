@@ -1,0 +1,115 @@
+import { expect, test, type Page } from "@playwright/test";
+
+const SETTINGS_KEY = "szyg:v1:settings";
+const OPENROUTER_URL = "https://openrouter.ai/api/v1";
+
+async function configure(page: Page, settings: {
+  mode: "demo" | "proxy";
+  baseUrl: string;
+  model: string;
+  apiKey: string;
+}): Promise<void> {
+  await page.goto("/");
+  await page.evaluate(({ key, value }) => {
+    localStorage.clear();
+    localStorage.setItem(key, JSON.stringify(value));
+  }, { key: SETTINGS_KEY, value: settings });
+  await page.reload();
+}
+
+async function useDemo(page: Page): Promise<void> {
+  await configure(page, {
+    mode: "demo",
+    baseUrl: OPENROUTER_URL,
+    model: "openrouter/free",
+    apiKey: "",
+  });
+  await expect(page.getByText("本地演示代理", { exact: true })).toBeVisible();
+}
+
+test("用户运行加法任务，刷新后仍能看到人物分工与结果", async ({ page }) => {
+  await useDemo(page);
+  await page.getByRole("button", { name: "载入三项演示" }).click();
+  await page.locator(".task-card").filter({ hasText: "7 + 5" }).click();
+
+  const detail = page.locator(".detail-panel");
+  await detail.getByRole("button", { name: "人工点击运行" }).click();
+  await expect(detail.locator(".result-number")).toHaveText("12");
+  await expect(detail).toContainText("阿监 · 小加");
+  await expect(page.locator(".timeline-panel")).toContainText("阿监完成收口");
+
+  await page.reload();
+  await expect(page.locator(".detail-panel .result-number")).toHaveText("12");
+  await expect(page.locator(".task-card").filter({ hasText: "7 + 5" })).toContainText("已完成");
+});
+
+test("平台在真实页面中阻止小加执行乘法", async ({ page }) => {
+  await useDemo(page);
+  await page.getByRole("button", { name: "添加越权任务" }).click();
+
+  const detail = page.locator(".detail-panel");
+  await detail.getByRole("button", { name: "人工点击运行" }).click();
+  await expect(detail).toContainText("已失败");
+  await expect(detail).toContainText("小加 无权处理 ×");
+  await expect(page.locator(".timeline-panel")).toContainText("能力守卫拒绝越权");
+});
+
+test("除零暂停后，人能在同一 session 修改并恢复", async ({ page }) => {
+  await useDemo(page);
+  await page.getByRole("button", { name: "载入三项演示" }).click();
+  await page.locator(".task-card").filter({ hasText: "8 ÷ 0" }).click();
+
+  const detail = page.locator(".detail-panel");
+  const sessionFact = detail.locator(".fact").filter({ hasText: "Session" }).locator(".fact-value");
+  const sessionBefore = await sessionFact.textContent();
+  await detail.getByRole("button", { name: "人工点击运行" }).click();
+
+  await expect(detail).toContainText("等待人工");
+  await expect(detail.locator(".human-card")).toContainText("Human in the loop");
+  await detail.locator(".human-card input[name='right']").fill("2");
+  await detail.getByRole("button", { name: "修改后继续" }).click();
+
+  await expect(detail.locator(".result-number")).toHaveText("4");
+  await expect(sessionFact).toHaveText(sessionBefore ?? "");
+  await expect(page.locator(".timeline-panel")).toContainText("人工修改表达式");
+});
+
+test("浏览器通过可配置 API 完成完整任务，同时 Mock OpenRouter", async ({ page }) => {
+  const requests: Array<{ headers: Record<string, string>; body: Record<string, unknown> }> = [];
+  await page.route("https://openrouter.ai/**", async (route) => {
+    const request = route.request();
+    const body = request.postDataJSON() as {
+      model: string;
+      messages: Array<{ role: string; content: string }>;
+    };
+    requests.push({ headers: request.headers(), body });
+    const prompt = body.messages.at(-1)?.content ?? "";
+    const content = prompt.includes("识别任务")
+      ? { action: "assign", targetAgent: "add-sub", reason: "加法属于小加", message: "交给小加" }
+      : prompt.includes("处理任务")
+        ? { action: "use_tool", tool: "add", reason: "使用授权加法工具", message: "执行加法" }
+        : { action: "close", summary: "任务已由阿监收口" };
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ choices: [{ message: { content: JSON.stringify(content) } }] }),
+    });
+  });
+
+  await configure(page, {
+    mode: "proxy",
+    baseUrl: OPENROUTER_URL,
+    model: "openrouter/free",
+    apiKey: "e2e-only-key",
+  });
+  await page.getByRole("button", { name: "加入挂历" }).click();
+  await page.locator(".detail-panel").getByRole("button", { name: "人工点击运行" }).click();
+
+  await expect(page.locator(".detail-panel .result-number")).toHaveText("12");
+  expect(requests).toHaveLength(3);
+  for (const request of requests) {
+    expect(request.headers.authorization).toBe("Bearer e2e-only-key");
+    expect(request.headers["x-openrouter-title"]).toBe("SZYZ Agent Platform");
+    expect(request.body.model).toBe("openrouter/free");
+  }
+});

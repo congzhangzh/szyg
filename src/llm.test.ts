@@ -13,8 +13,8 @@ describe("OpenRouter 客户端", () => {
           content: JSON.stringify({
             action: "assign",
             targetAgent: "add-sub",
-            reason: "加法属于小加",
-            message: "交给小加",
+            reason: "加法模块属于小加 S0",
+            message: "交给小加 S0",
           }),
         },
       }],
@@ -68,8 +68,8 @@ describe("OpenRouter 客户端", () => {
       choices: [{ message: { content: JSON.stringify({
         action: "assign",
         targetAgent: "mul-div",
-        reason: "乘法属于小乘",
-        message: "交给小乘",
+        reason: "乘法模块属于小乘 S1",
+        message: "交给小乘 S1",
       }) } }],
     }), { status: 200 }));
     vi.stubGlobal("fetch", fetchMock);

@@ -13,12 +13,14 @@ import {
   ExpressionSchema,
   HumanReplySchema,
   HumanRequestSchema,
+  ParticipantIdSchema,
   TaskStatusSchema,
   TimelineEventSchema,
   expressionText,
   makeEvent,
   type AgentId,
   type HumanReply,
+  type ParticipantId,
   type TaskRecord,
 } from "./types";
 import { executeTool, isToolAllowed, toolForOperator } from "./tools";
@@ -31,7 +33,7 @@ const WorkflowState = new StateSchema({
   currentNode: z.string(),
   assignedAgent: AgentIdSchema.nullable(),
   requestedAgent: AgentIdSchema.nullable(),
-  participants: z.array(AgentIdSchema).default((): AgentId[] => ["supervisor"]),
+  participants: z.array(ParticipantIdSchema).default((): ParticipantId[] => ["supervisor"]),
   events: z.array(TimelineEventSchema).default(() => []),
   result: z.number().nullable(),
   outcome: z.enum(["success", "invalid", "failed", "cancelled"]).nullable(),
@@ -65,10 +67,10 @@ export class WorkflowRuntime {
       currentNode: "supervisor_intake",
       assignedAgent: null,
       requestedAgent: task.requestedAgent,
-      participants: ["supervisor"],
+      participants: uniqueParticipants([...task.participants, "supervisor"]),
       events: [
         ...task.events,
-        makeEvent("platform", "任务启动", `创建运行 session ${shortId(task.sessionId)}。`, "info"),
+        makeEvent("platform", "测试用例启动", `创建运行 session ${shortId(task.sessionId)}。`, "info"),
       ],
       result: null,
       outcome: null,
@@ -123,7 +125,7 @@ function buildGraph(llm: LlmClient, checkpointer: MemorySaver) {
         : decision.message;
       return {
         assignedAgent,
-        participants: uniqueAgents([...state.participants, assignedAgent]),
+        participants: uniqueParticipants([...state.participants, assignedAgent]),
         currentNode: "capability_guard",
         transitionCount: state.transitionCount + 1,
         llmCallCount: state.llmCallCount + 1,
@@ -133,7 +135,7 @@ function buildGraph(llm: LlmClient, checkpointer: MemorySaver) {
         ],
       };
     } catch (error) {
-      return failUpdate(state, "阿监无法完成任务识别", errorMessage(error), true);
+      return failUpdate(state, "阿监无法识别测试用例", errorMessage(error), true);
     }
   };
 
@@ -141,7 +143,7 @@ function buildGraph(llm: LlmClient, checkpointer: MemorySaver) {
     const expected = expectedAgent(state.expression.operator);
     if (state.assignedAgent !== expected) {
       const chosen = state.assignedAgent ? PERSONAS[state.assignedAgent].name : "未知人物";
-      const detail = `${chosen} 无权处理 ${state.expression.operator}。该任务应由 ${PERSONAS[expected].name} 负责。`;
+      const detail = `${chosen} 无权测试 ${state.expression.operator} 模块。该用例应由 ${PERSONAS[expected].name} 负责。`;
       return {
         status: "failed",
         outcome: "failed",
@@ -159,7 +161,7 @@ function buildGraph(llm: LlmClient, checkpointer: MemorySaver) {
         makeEvent(
           "platform",
           "能力边界通过",
-          `${PERSONAS[state.assignedAgent].name} 获得本任务授权。`,
+          `${PERSONAS[state.assignedAgent].name} 获得本模块测试授权。`,
           "success",
         ),
       ],
@@ -181,12 +183,12 @@ function buildGraph(llm: LlmClient, checkpointer: MemorySaver) {
       return {
         status: "cancelled" as const,
         outcome: "cancelled" as const,
-        error: "任务由人取消。",
+        error: "测试用例由小乘 C1 取消。",
         humanRequest: null,
         humanReply: null,
         currentNode: "supervisor_close",
         transitionCount: state.transitionCount + 1,
-        events: [...state.events, makeEvent("human", "人工取消任务", "任务不再继续执行。", "warning")],
+        events: [...state.events, makeEvent("mul-div-human", "小乘 C1 取消用例", "该测试用例不再继续执行。", "warning")],
       };
     }
     if (reply.action === "mark_invalid") {
@@ -200,7 +202,7 @@ function buildGraph(llm: LlmClient, checkpointer: MemorySaver) {
         transitionCount: state.transitionCount + 1,
         events: [
           ...state.events,
-          makeEvent("human", "标记为无效输入", `${expressionText(state.expression)} 不需要继续计算。`, "success"),
+          makeEvent("mul-div-human", "标记为无效测试输入", `${expressionText(state.expression)} 不再进入模块执行。`, "success"),
         ],
       };
     }
@@ -225,7 +227,7 @@ function buildGraph(llm: LlmClient, checkpointer: MemorySaver) {
       transitionCount: state.transitionCount + 1,
       events: [
         ...state.events,
-        makeEvent("human", "人工修改表达式", `新任务为 ${expressionText(reply.expression)}。`, "info"),
+        makeEvent("mul-div-human", "小乘 C1 修改测试用例", `新用例为 ${expressionText(reply.expression)}。`, "info"),
       ],
     };
   };
@@ -238,8 +240,8 @@ function buildGraph(llm: LlmClient, checkpointer: MemorySaver) {
       outcome = "success";
     }
     let summary = status === "completed"
-      ? `${expressionText(state.expression)} 已完成。`
-      : `${expressionText(state.expression)} 以 ${status} 状态结束。`;
+      ? `测试用例 ${expressionText(state.expression)} 已完成。`
+      : `测试用例 ${expressionText(state.expression)} 以 ${status} 状态结束。`;
     let llmCallCount = state.llmCallCount;
     if (llmCallCount < MAX_LLM_CALLS) {
       try {
@@ -330,7 +332,7 @@ function makeWorkerNode(agent: Exclude<AgentId, "supervisor">, llm: LlmClient): 
           outcome: "failed" as const,
           error: decision.reason,
           currentNode: "supervisor_close",
-          events: [...state.events, makeEvent(agent, `${PERSONAS[agent].name} 拒绝任务`, decision.message, "danger")],
+          events: [...state.events, makeEvent(agent, `${PERSONAS[agent].name} 拒绝测试用例`, decision.message, "danger")],
         };
       }
       if (decision.action === "needs_human") {
@@ -362,8 +364,8 @@ function makeWorkerNode(agent: Exclude<AgentId, "supervisor">, llm: LlmClient): 
           ...state.events,
           makeEvent(
             agent,
-            `${PERSONAS[agent].name} 完成执行`,
-            `${decision.message} 工具返回 ${toolResult.value}。`,
+            `${PERSONAS[agent].name} 完成模块测试`,
+            `${decision.message} 模块实际输出 ${toolResult.value}。`,
             "success",
           ),
         ],
@@ -386,12 +388,13 @@ function humanRequestUpdate(
     status: "needs_human" as const,
     error: detail,
     humanRequest: {
-      kind: "arithmetic_exception" as const,
-      question: `如何处理 ${expressionText(state.expression)}？`,
+      kind: "module_test_exception" as const,
+      question: `小乘 C1 如何处理用例 ${expressionText(state.expression)}？`,
       detail,
     },
+    participants: uniqueParticipants([...state.participants, "mul-div-human"]),
     currentNode: "human_review",
-    events: [...state.events, makeEvent(agent, `${PERSONAS[agent].name} 请求人工`, message, "warning")],
+    events: [...state.events, makeEvent(agent, `${PERSONAS[agent].name} 提交小乘 C1`, message, "warning")],
   };
 }
 
@@ -437,7 +440,7 @@ function mergeOutput(task: TaskRecord, output: WorkflowOutput): TaskRecord {
   };
 }
 
-function uniqueAgents(agents: AgentId[]): AgentId[] {
+function uniqueParticipants(agents: ParticipantId[]): ParticipantId[] {
   return [...new Set(agents)];
 }
 

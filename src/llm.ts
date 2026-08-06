@@ -15,7 +15,7 @@ export type SupervisorDecision = z.infer<typeof SupervisorDecisionSchema>;
 const WorkerDecisionSchema = z.discriminatedUnion("action", [
   z.object({
     action: z.literal("use_tool"),
-    tool: z.enum(["add", "subtract", "multiply", "divide"]),
+    tool: z.enum(["test_add", "test_subtract", "test_multiply", "test_divide"]),
     reason: z.string(),
     message: z.string(),
   }),
@@ -42,8 +42,8 @@ export class DemoLlmClient implements LlmClient {
     return {
       action: "assign",
       targetAgent,
-      reason: `${expression.operator} 属于 ${PERSONAS[targetAgent].role} 的能力范围。`,
-      message: `任务 ${expressionText(expression)} 已识别，交给 ${PERSONAS[targetAgent].name}。`,
+      reason: `${expression.operator} 属于 ${PERSONAS[targetAgent].role} 的测试范围。`,
+      message: `测试用例 ${expressionText(expression)} 已识别，交给 ${PERSONAS[targetAgent].name}。`,
     };
   }
 
@@ -59,21 +59,21 @@ export class DemoLlmClient implements LlmClient {
       return {
         action: "needs_human",
         reason: "除数为 0，规则无法给出有效结果。",
-        message: "我遇到了除零异常，需要人来决定是修改表达式还是结束任务。",
+        message: "除零用例超出自动判定边界，提交小乘 C1 决定修改、标记无效或结束。",
       };
     }
     return {
       action: "use_tool",
       tool: toolForOperator(expression.operator),
-      reason: `该工具属于 ${PERSONAS[agent].role} 的授权范围。`,
-      message: `我会使用 ${toolForOperator(expression.operator)} 完成 ${expressionText(expression)}。`,
+      reason: `该测试工具属于 ${PERSONAS[agent].role} 的授权范围。`,
+      message: `我会使用 ${toolForOperator(expression.operator)} 执行用例 ${expressionText(expression)}。`,
     };
   }
 
   async close(expression: Expression, status: string, result: number | null, error: string | null): Promise<CloseDecision> {
     const summary = status === "completed"
-      ? `${expressionText(expression)} 已完成${result === null ? "" : `，结果为 ${result}`}。`
-      : `${expressionText(expression)} 已结束：${error ?? status}。`;
+      ? `测试用例 ${expressionText(expression)} 已完成${result === null ? "" : `，模块输出为 ${result}`}。`
+      : `测试用例 ${expressionText(expression)} 已结束：${error ?? status}。`;
     return { action: "close", summary };
   }
 }
@@ -84,7 +84,7 @@ export class ProxyLlmClient implements LlmClient {
   supervise(expression: Expression): Promise<SupervisorDecision> {
     return this.request(
       PERSONAS.supervisor.systemPrompt,
-      `识别任务 ${expressionText(expression)}。返回 {"action":"assign","targetAgent":"add-sub|mul-div","reason":"...","message":"..."}。`,
+      `识别模块测试用例 ${expressionText(expression)}。返回 {"action":"assign","targetAgent":"add-sub|mul-div","reason":"...","message":"..."}。`,
       SupervisorDecisionSchema,
     );
   }
@@ -92,7 +92,7 @@ export class ProxyLlmClient implements LlmClient {
   work(agent: Exclude<AgentId, "supervisor">, expression: Expression): Promise<WorkerDecision> {
     return this.request(
       PERSONAS[agent].systemPrompt,
-      `处理任务 ${expressionText(expression)}。只能返回 use_tool、reject 或 needs_human。use_tool 格式为 {"action":"use_tool","tool":"add|subtract|multiply|divide","reason":"...","message":"..."}。`,
+      `执行模块测试用例 ${expressionText(expression)}。只能返回 use_tool、reject 或 needs_human。use_tool 格式为 {"action":"use_tool","tool":"test_add|test_subtract|test_multiply|test_divide","reason":"...","message":"..."}。`,
       WorkerDecisionSchema,
     );
   }
@@ -100,7 +100,7 @@ export class ProxyLlmClient implements LlmClient {
   close(expression: Expression, status: string, result: number | null, error: string | null): Promise<CloseDecision> {
     return this.request(
       PERSONAS.supervisor.systemPrompt,
-      `收口任务 ${expressionText(expression)}。status=${status}, result=${result}, error=${error ?? "无"}。返回 {"action":"close","summary":"..."}。`,
+      `收口模块测试用例 ${expressionText(expression)}。status=${status}, module_output=${result}, error=${error ?? "无"}。返回 {"action":"close","summary":"..."}。`,
       CloseDecisionSchema,
     );
   }

@@ -1,6 +1,6 @@
 import type { AgentId, Expression, Operator } from "./types";
 
-export type ToolName = "add" | "subtract" | "multiply" | "divide";
+export type ToolName = "test_add" | "test_subtract" | "test_multiply" | "test_divide";
 
 export interface ToolResult {
   ok: boolean;
@@ -9,15 +9,15 @@ export interface ToolResult {
 }
 
 const OPERATOR_TO_TOOL: Record<Operator, ToolName> = {
-  "+": "add",
-  "-": "subtract",
-  "×": "multiply",
-  "÷": "divide",
+  "+": "test_add",
+  "-": "test_subtract",
+  "×": "test_multiply",
+  "÷": "test_divide",
 };
 
 const AGENT_TOOLS: Record<Exclude<AgentId, "supervisor">, readonly ToolName[]> = {
-  "add-sub": ["add", "subtract"],
-  "mul-div": ["multiply", "divide"],
+  "add-sub": ["test_add", "test_subtract"],
+  "mul-div": ["test_multiply", "test_divide"],
 };
 
 export function toolForOperator(operator: Operator): ToolName {
@@ -31,13 +31,13 @@ export function isToolAllowed(agent: AgentId, tool: ToolName): boolean {
 export function executeTool(tool: ToolName, expression: Expression): ToolResult {
   const { left, right } = expression;
   switch (tool) {
-    case "add":
+    case "test_add":
       return { ok: true, value: left + right, error: null };
-    case "subtract":
+    case "test_subtract":
       return { ok: true, value: left - right, error: null };
-    case "multiply":
+    case "test_multiply":
       return { ok: true, value: left * right, error: null };
-    case "divide":
+    case "test_divide":
       if (right === 0) {
         return { ok: false, value: null, error: "除数为 0，无法在现有规则下继续。" };
       }

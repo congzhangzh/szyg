@@ -14,6 +14,20 @@ function task(
     sessionId: `thread_${id}`,
     previousSessionIds: [],
     title: "测试任务",
+    steps: [{
+      id: `step_${id}`,
+      expression,
+      requestedAgent,
+      status: "pending",
+      assignedAgent: null,
+      result: null,
+      outcome: null,
+      error: null,
+      transitionCount: 0,
+      llmCallCount: 0,
+      retryCount: 0,
+    }],
+    currentStepIndex: 0,
     expression,
     plannedFor: now.slice(0, 10),
     status: "pending",
@@ -34,8 +48,8 @@ function task(
   };
 }
 
-describe("三人物工作流", () => {
-  it("阿监把加法交给小加并由阿监收口", async () => {
+describe("测试团队工作流", () => {
+  it("阿监把加法模块用例交给小加 S0 并收口", async () => {
     const result = await new WorkflowRuntime(new DemoLlmClient()).start(
       task({ left: 7, operator: "+", right: 5 }),
     );
@@ -48,7 +62,7 @@ describe("三人物工作流", () => {
     expect(result.events.some((event) => event.title === "阿监完成收口")).toBe(true);
   });
 
-  it("阿监把乘法交给小乘", async () => {
+  it("阿监把乘法模块用例交给小乘 S1", async () => {
     const result = await new WorkflowRuntime(new DemoLlmClient()).start(
       task({ left: 7, operator: "×", right: 5 }),
     );
@@ -58,14 +72,14 @@ describe("三人物工作流", () => {
     expect(result.result).toBe(35);
   });
 
-  it("平台硬性阻止小加执行乘法", async () => {
+  it("平台硬性阻止小加 S0 测试乘法模块", async () => {
     const result = await new WorkflowRuntime(new DemoLlmClient()).start(
       task({ left: 9, operator: "×", right: 3 }, "add-sub"),
     );
 
     expect(result.status).toBe("failed");
     expect(result.result).toBeNull();
-    expect(result.error).toContain("无权处理 ×");
+    expect(result.error).toContain("无权测试 × 模块");
     expect(result.events.some((event) => event.title === "能力守卫拒绝越权")).toBe(true);
   });
 
@@ -75,7 +89,8 @@ describe("三人物工作流", () => {
 
     expect(result.status).toBe("needs_human");
     expect(result.currentNode).toBe("human_review");
-    expect(result.humanRequest?.kind).toBe("arithmetic_exception");
+    expect(result.humanRequest?.kind).toBe("module_test_exception");
+    expect(result.participants).toContain("mul-div-human");
     expect(result.transitionCount).toBeLessThanOrEqual(8);
     expect(result.llmCallCount).toBeLessThanOrEqual(4);
   });
@@ -94,6 +109,6 @@ describe("三人物工作流", () => {
     expect(resumed.outcome).toBe("success");
     expect(resumed.result).toBe(4);
     expect(resumed.retryCount).toBe(1);
-    expect(resumed.events.some((event) => event.title === "人工修改表达式")).toBe(true);
+    expect(resumed.events.some((event) => event.title === "小乘 C1 修改测试用例")).toBe(true);
   });
 });

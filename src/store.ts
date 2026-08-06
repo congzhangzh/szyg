@@ -21,10 +21,28 @@ export function loadTasks(): TaskRecord[] {
     return value.flatMap((item) => {
       const parsed = TaskRecordSchema.safeParse(item);
       if (!parsed.success) return [];
+      if (parsed.data.steps.length === 0) {
+        parsed.data.steps = [{
+          id: `step_legacy_${parsed.data.id}`,
+          expression: parsed.data.expression,
+          requestedAgent: parsed.data.requestedAgent,
+          status: parsed.data.status,
+          assignedAgent: parsed.data.assignedAgent,
+          result: parsed.data.result,
+          outcome: parsed.data.outcome,
+          error: parsed.data.error,
+          transitionCount: parsed.data.transitionCount,
+          llmCallCount: parsed.data.llmCallCount,
+          retryCount: parsed.data.retryCount,
+        }];
+        parsed.data.currentStepIndex = 0;
+      }
       if (parsed.data.status === "running" || parsed.data.status === "needs_human") {
         parsed.data.status = "retry_required";
         parsed.data.currentNode = "retry_required";
         parsed.data.humanRequest = null;
+        const activeStep = parsed.data.steps[parsed.data.currentStepIndex];
+        if (activeStep) activeStep.status = "retry_required";
       }
       return [parsed.data];
     });

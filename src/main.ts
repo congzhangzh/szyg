@@ -21,9 +21,11 @@ import {
   type AgentId,
   type Expression,
   type HumanReply,
+  type ParticipantId,
   type ProxySettings,
   type TaskRecord,
   type TaskStatus,
+  type TestStep,
   type TimelineEvent,
 } from "./types";
 
@@ -51,7 +53,7 @@ function renderApp(): void {
             <div class="brand-mark">队</div>
             <div>
               <h1>小队 · 数字员工平台</h1>
-              <p class="subtitle">人物优先的纯浏览器 LangGraph.js 原型</p>
+              <p class="subtitle">人物优先的算术模块测试团队 · LangGraph.js 原型</p>
             </div>
           </div>
           <span class="mode-pill ${settings.mode === "proxy" ? "proxy" : ""}">${settings.mode === "proxy" ? "兼容 API" : "本地演示代理"}</span>
@@ -63,6 +65,7 @@ function renderApp(): void {
         </div>
       </header>
 
+      ${renderRoleChart()}
       ${renderSettings()}
       ${renderComposer()}
 
@@ -79,6 +82,39 @@ function renderApp(): void {
     <div class="toast-stack" id="toast-stack"></div>
   `;
   bindEvents();
+}
+
+function renderRoleChart(): string {
+  const manager = PERSONAS.supervisor;
+  const addTester = PERSONAS["add-sub"];
+  const mulTester = PERSONAS["mul-div"];
+  const humanTester = PERSONAS["mul-div-human"];
+  return `
+    <section class="role-map" aria-label="人物职责与交接图">
+      <div class="role-map-heading">
+        <div><div class="eyebrow">Role orchestration</div><h2>人物职责与交接</h2></div>
+        <span>测试用例按模块分流，只有异常进入碳基员工</span>
+      </div>
+      <div class="role-map-flow">
+        <div class="role-box manager"><strong>${manager.name}</strong><span>${manager.role}</span><small>计划 · 派工 · 收口</small></div>
+        <span class="role-arrow">→</span>
+        <div class="role-routes">
+          <div class="role-route">
+            <span class="route-tag">＋／－ 用例</span>
+            <span class="role-arrow">→</span>
+            <div class="role-box silicon"><strong>${addTester.name}</strong><span>${addTester.role}</span><small>自动执行并记录输出</small></div>
+          </div>
+          <div class="role-route">
+            <span class="route-tag">×／÷ 用例</span>
+            <span class="role-arrow">→</span>
+            <div class="role-box silicon"><strong>${mulTester.name}</strong><span>${mulTester.role}</span><small>自动执行 · 识别异常</small></div>
+            <span class="exception-link">异常 →</span>
+            <div class="role-box carbon"><strong>${humanTester.name}</strong><span>${humanTester.role}</span><small>修改 · 无效 · 取消</small></div>
+          </div>
+        </div>
+      </div>
+    </section>
+  `;
 }
 
 function renderSettings(): string {
@@ -116,21 +152,40 @@ function renderComposer(): string {
   return `
     <form id="task-form" class="panel composer">
       <div class="panel-header" style="padding:0 0 12px">
-        <div><div class="eyebrow">Create task</div><h2>添加挂历任务</h2></div>
+        <div><div class="eyebrow">Create scenario</div><h2>添加多步骤测试场景</h2></div>
+        <span class="composer-hint">步骤按顺序执行，可跨 S0 / S1 / C1</span>
       </div>
-      <div class="composer-grid">
-        <div class="field"><label>左值</label><input class="input" name="left" type="number" step="any" value="7" required /></div>
-        <div class="field"><label>运算</label><select class="input" name="operator"><option>+</option><option>-</option><option>×</option><option>÷</option></select></div>
-        <div class="field"><label>右值</label><input class="input" name="right" type="number" step="any" value="5" required /></div>
+      <div class="scenario-meta">
+        <div class="field"><label>场景名称</label><input class="input" name="title" value="跨模块回归场景" required /></div>
         <div class="field"><label>计划日期</label><input class="input" name="plannedFor" type="date" value="${todayIso()}" required /></div>
-        <div class="field"><label>派工方式</label><select class="input" name="requestedAgent"><option value="">阿监自动派工</option><option value="add-sub">人工指定小加</option><option value="mul-div">人工指定小乘</option></select></div>
-        <button class="btn primary" type="submit">加入挂历</button>
+      </div>
+      <div class="step-editor-head"><span>测试步骤</span><span id="step-count">2 steps</span></div>
+      <div class="step-editor" id="step-editor">
+        ${renderStepEditor(0, { left: 3, operator: "+", right: 5 }, null)}
+        ${renderStepEditor(1, { left: 7, operator: "÷", right: 4 }, null)}
+      </div>
+      <div class="composer-actions">
+        <button class="btn soft" type="button" data-composer-action="add-step">＋ 添加步骤</button>
+        <button class="btn primary" type="submit">场景加入挂历</button>
       </div>
     </form>
   `;
 }
 
-function renderPersona(persona: (typeof PERSONAS)[AgentId]): string {
+function renderStepEditor(index: number, expression: Expression = { left: 1, operator: "+", right: 1 }, requestedAgent: AgentId | null = null): string {
+  return `
+    <div class="step-editor-row" data-step-row>
+      <span class="step-number">${index + 1}</span>
+      <div class="field"><label>左值</label><input class="input" name="stepLeft" type="number" step="any" value="${expression.left}" required /></div>
+      <div class="field"><label>运算</label><select class="input" name="stepOperator">${["+", "-", "×", "÷"].map((operator) => `<option ${operator === expression.operator ? "selected" : ""}>${operator}</option>`).join("")}</select></div>
+      <div class="field"><label>右值</label><input class="input" name="stepRight" type="number" step="any" value="${expression.right}" required /></div>
+      <div class="field"><label>派工边界</label><select class="input" name="stepRequestedAgent"><option value="">阿监自动派工</option><option value="add-sub" ${requestedAgent === "add-sub" ? "selected" : ""}>强制小加 S0</option><option value="mul-div" ${requestedAgent === "mul-div" ? "selected" : ""}>强制小乘 S1</option></select></div>
+      <button class="step-remove" type="button" data-composer-action="remove-step" aria-label="删除步骤 ${index + 1}">×</button>
+    </div>
+  `;
+}
+
+function renderPersona(persona: (typeof PERSONAS)[ParticipantId]): string {
   const active = tasks.find((task) => isActive(task.status) && task.participants.includes(persona.id));
   return `
     <article class="panel persona-card" style="--accent:${persona.accent}">
@@ -166,8 +221,8 @@ function renderTaskCard(task: TaskRecord, selected: boolean): string {
   const assignee = task.assignedAgent ? PERSONAS[task.assignedAgent] : null;
   return `
     <button class="task-card ${selected ? "selected" : ""}" data-action="select-task" data-task-id="${task.id}">
-      <div class="task-top"><div><div class="task-expression">${escapeHtml(expressionText(task.expression))}</div><div class="task-title">${escapeHtml(task.title)}</div></div>${statusPill(task.status)}</div>
-      <div class="task-meta"><span class="agent-mini">${assignee ? `${assignee.emoji} ${assignee.name}` : "等待派工"}</span><span>${shortId(task.sessionId)}</span></div>
+      <div class="task-top"><div><div class="task-expression scenario-expression">${escapeHtml(scenarioText(task))}</div><div class="task-title">${escapeHtml(task.title)}</div></div>${statusPill(task.status)}</div>
+      <div class="task-meta"><span class="agent-mini">${assignee ? `${assignee.emoji} ${assignee.name}` : "等待派工"}</span><span>步骤 ${Math.min(task.currentStepIndex + 1, task.steps.length)}/${task.steps.length}</span></div>
     </button>
   `;
 }
@@ -180,12 +235,13 @@ function renderDetailPanel(task: TaskRecord | null): string {
       <div class="panel-header"><div><div class="eyebrow">Task room</div><h2>任务工作间</h2></div>${statusPill(task.status)}</div>
       <div class="detail-body">
         <div class="task-hero">
-          <div><div class="hero-label">当前表达式</div><div class="hero-expression">${escapeHtml(expressionText(task.expression))}</div></div>
+          <div><div class="hero-label">当前步骤 ${task.currentStepIndex + 1} / ${task.steps.length}</div><div class="hero-expression">${escapeHtml(expressionText(task.expression))}</div></div>
           <div class="hero-actions">
             ${canStart(task.status) ? `<button class="btn primary" data-action="run-task" data-task-id="${task.id}" ${running ? "disabled" : ""}>${running ? `<span class="loading"></span> 运行中` : task.status === "retry_required" ? "创建新 session 重试" : "人工点击运行"}</button>` : ""}
             ${task.status === "pending" && task.requestedAgent ? `<span class="eyebrow">人工指定 ${PERSONAS[task.requestedAgent].name}</span>` : ""}
           </div>
         </div>
+        ${renderStepProgress(task)}
         <div class="facts">
           <div class="fact"><div class="fact-label">Session</div><div class="fact-value" title="${task.sessionId}">${shortId(task.sessionId)}</div></div>
           <div class="fact"><div class="fact-label">参与人物</div><div class="fact-value">${task.participants.map((id) => PERSONAS[id].name).join(" · ") || "尚未创建"}</div></div>
@@ -199,12 +255,26 @@ function renderDetailPanel(task: TaskRecord | null): string {
   `;
 }
 
+function renderStepProgress(task: TaskRecord): string {
+  return `
+    <div class="scenario-steps" aria-label="测试场景步骤">
+      ${task.steps.map((step, index) => `
+        <div class="scenario-step status-${step.status} ${index === task.currentStepIndex ? "current" : ""}">
+          <span class="scenario-step-index">${index + 1}</span>
+          <div><strong>${escapeHtml(expressionText(step.expression))}</strong><small>${step.assignedAgent ? PERSONAS[step.assignedAgent].name : step.requestedAgent ? `指定 ${PERSONAS[step.requestedAgent].name}` : "自动派工"}</small></div>
+          <span class="scenario-step-result">${step.result !== null ? formatNumber(step.result) : step.outcome === "invalid" ? "无效" : step.status === "failed" ? "失败" : step.status === "needs_human" ? "C1" : step.status === "completed" ? "完成" : "待执行"}</span>
+        </div>
+      `).join("")}
+    </div>
+  `;
+}
+
 function renderGraph(task: TaskRecord): string {
   const nodes = [
     ["supervisor_intake", "阿监受理", "识别与派工"],
     ["capability_guard", "能力守卫", "硬边界"],
-    [task.assignedAgent === "mul-div" ? "mul_worker" : "add_worker", task.assignedAgent ? PERSONAS[task.assignedAgent].name : "对应专员", "工具执行"],
-    ["human_review", "人工处理", "异常才进入"],
+    [task.assignedAgent === "mul-div" ? "mul_worker" : "add_worker", task.assignedAgent ? PERSONAS[task.assignedAgent].name : "对应数字员工", "模块测试"],
+    ["human_review", "小乘 C1", "异常才进入"],
     ["supervisor_close", "阿监收口", "完成记录"],
   ] as const;
   const activeIndex = graphIndex(task);
@@ -220,10 +290,11 @@ function renderGraph(task: TaskRecord): string {
 
 function renderOutcome(task: TaskRecord): string {
   if (task.result !== null && task.status === "completed") {
-    return `<div class="result-box"><div class="eyebrow">Result</div><div class="result-number">${formatNumber(task.result)}</div><div class="result-copy">由 ${task.assignedAgent ? PERSONAS[task.assignedAgent].name : "专员"} 在授权工具内完成，阿监已收口。</div></div>`;
+    const outputs = task.steps.map((step) => `${expressionText(step.expression)} = ${step.result === null ? step.outcome === "invalid" ? "无效" : "—" : formatNumber(step.result)}`).join("；");
+    return `<div class="result-box"><div class="eyebrow">Scenario completed · ${task.steps.length} steps</div><div class="result-number">${formatNumber(task.result)}</div><div class="result-copy">${escapeHtml(outputs)}。阿监已完成整个场景收口。</div></div>`;
   }
   if (task.outcome === "invalid") {
-    return `<div class="result-box"><div class="eyebrow">Human decision</div><div class="result-number">无效输入</div><div class="result-copy">人确认无需继续计算，任务正常结束。</div></div>`;
+    return `<div class="result-box"><div class="eyebrow">C1 decision</div><div class="result-number">无效测试输入</div><div class="result-copy">小乘 C1 确认该用例不再进入模块执行，测试正常收口。</div></div>`;
   }
   if (task.error && task.status !== "needs_human") {
     return `<div class="result-box error"><div class="eyebrow">Stopped</div><div class="result-copy">${escapeHtml(task.error)}</div></div>`;
@@ -235,12 +306,12 @@ function renderHumanCard(task: TaskRecord): string {
   if (task.status !== "needs_human" || !task.humanRequest) return "";
   return `
     <div class="human-card">
-      <div class="eyebrow">Human in the loop</div>
+      <div class="eyebrow">小乘 C1 · Carbon in the loop</div>
       <h3>${escapeHtml(task.humanRequest.question)}</h3>
       <p>${escapeHtml(task.humanRequest.detail)}</p>
       <div class="human-actions">
-        <button class="btn soft tiny" data-action="human-invalid" data-task-id="${task.id}">标记无效输入</button>
-        <button class="btn danger tiny" data-action="human-cancel" data-task-id="${task.id}">取消任务</button>
+        <button class="btn soft tiny" data-action="human-invalid" data-task-id="${task.id}">标记无效测试输入</button>
+        <button class="btn danger tiny" data-action="human-cancel" data-task-id="${task.id}">取消测试用例</button>
       </div>
       <form class="edit-row" data-form="human-edit" data-task-id="${task.id}">
         <input class="input" name="left" type="number" step="any" value="${task.expression.left}" required />
@@ -264,7 +335,7 @@ function renderTimelinePanel(task: TaskRecord | null): string {
 }
 
 function renderEvent(event: TimelineEvent): string {
-  const actorName = event.actor === "human" ? "人" : event.actor === "platform" ? "平台" : PERSONAS[event.actor].name;
+  const actorName = event.actor === "human" ? "挂历操作者" : event.actor === "platform" ? "平台" : PERSONAS[event.actor].name;
   return `
     <article class="event event-${event.tone}">
       <span class="event-dot"></span>
@@ -279,9 +350,39 @@ function bindEvents(): void {
   document.querySelectorAll<HTMLElement>("[data-action]").forEach((element) => {
     element.addEventListener("click", handleAction);
   });
-  document.querySelector<HTMLFormElement>("#task-form")?.addEventListener("submit", handleCreateTask);
+  const taskForm = document.querySelector<HTMLFormElement>("#task-form");
+  taskForm?.addEventListener("submit", handleCreateTask);
+  taskForm?.addEventListener("click", handleComposerAction);
   document.querySelector<HTMLFormElement>("#settings-form")?.addEventListener("submit", handleSettings);
   document.querySelectorAll<HTMLFormElement>("[data-form='human-edit']").forEach((form) => form.addEventListener("submit", handleHumanEdit));
+}
+
+function handleComposerAction(event: MouseEvent): void {
+  const button = (event.target as HTMLElement).closest<HTMLButtonElement>("[data-composer-action]");
+  if (!button) return;
+  const editor = document.querySelector<HTMLDivElement>("#step-editor");
+  if (!editor) return;
+  if (button.dataset.composerAction === "add-step") {
+    editor.insertAdjacentHTML("beforeend", renderStepEditor(editor.querySelectorAll("[data-step-row]").length));
+  } else if (button.dataset.composerAction === "remove-step") {
+    if (editor.querySelectorAll("[data-step-row]").length === 1) {
+      return showToast("测试场景至少保留一个步骤。", true);
+    }
+    button.closest("[data-step-row]")?.remove();
+  }
+  renumberStepEditors(editor);
+}
+
+function renumberStepEditors(editor: HTMLElement): void {
+  const rows = editor.querySelectorAll<HTMLElement>("[data-step-row]");
+  rows.forEach((row, index) => {
+    const number = row.querySelector<HTMLElement>(".step-number");
+    const remove = row.querySelector<HTMLButtonElement>("[data-composer-action='remove-step']");
+    if (number) number.textContent = String(index + 1);
+    if (remove) remove.setAttribute("aria-label", `删除步骤 ${index + 1}`);
+  });
+  const count = document.querySelector<HTMLElement>("#step-count");
+  if (count) count.textContent = `${rows.length} steps`;
 }
 
 function handleAction(event: Event): void {
@@ -316,14 +417,14 @@ function handleCreateTask(event: SubmitEvent): void {
   event.preventDefault();
   const form = event.currentTarget as HTMLFormElement;
   const data = new FormData(form);
-  const expression = parseExpression(data);
-  if (!expression) return showToast("请输入有效表达式。", true);
-  const requested = String(data.get("requestedAgent") ?? "") as AgentId | "";
-  const task = createTask(expression, String(data.get("plannedFor")), requested || null);
+  const steps = parseScenarioSteps(data);
+  if (!steps) return showToast("请检查每一个测试步骤。", true);
+  const title = String(data.get("title") ?? "").trim();
+  const task = createTask(steps, String(data.get("plannedFor")), title || "手动创建测试场景");
   tasks = [task, ...tasks];
   selectedTaskId = task.id;
   persistAndRender();
-  showToast("任务已加入挂历。 ");
+  showToast(`包含 ${steps.length} 个步骤的测试场景已加入挂历。`);
 }
 
 function handleSettings(event: SubmitEvent): void {
@@ -365,14 +466,28 @@ async function runTask(taskId: string): Promise<void> {
   let task = original;
   if (task.status === "retry_required") {
     const oldSession = task.sessionId;
+    const activeStep = task.steps[task.currentStepIndex]!;
+    const resetStep: TestStep = {
+      ...activeStep,
+      status: "pending",
+      assignedAgent: null,
+      result: null,
+      outcome: null,
+      error: null,
+      transitionCount: 0,
+      llmCallCount: 0,
+      retryCount: 0,
+    };
     task = {
       ...task,
       sessionId: makeId("thread"),
       previousSessionIds: [...task.previousSessionIds, oldSession],
+      steps: task.steps.map((step, index) => index === task.currentStepIndex ? resetStep : step),
+      expression: resetStep.expression,
+      requestedAgent: resetStep.requestedAgent,
       status: "pending",
       currentNode: "pending",
       assignedAgent: null,
-      participants: [],
       result: null,
       outcome: null,
       error: null,
@@ -383,18 +498,20 @@ async function runTask(taskId: string): Promise<void> {
     };
   }
   runningIds.add(taskId);
-  replaceTask({
+  task = syncActiveStep({
     ...task,
     status: "running",
     currentNode: "supervisor_intake",
     participants: task.participants.includes("supervisor") ? task.participants : [...task.participants, "supervisor"],
     updatedAt: new Date().toISOString(),
   });
+  replaceTask(task);
   persistAndRender();
   try {
-    const result = await runtime.start(task);
+    const firstResult = syncActiveStep(await runtime.start(task));
+    const result = await continueScenario(firstResult);
     replaceTask(result);
-    showToast(result.status === "needs_human" ? "任务已暂停，等待人工处理。" : "任务运行结束。 ");
+    showToast(result.status === "needs_human" ? `步骤 ${result.currentStepIndex + 1} 已暂停，等待小乘 C1。` : "测试场景运行结束。 ");
   } catch (error) {
     replaceTask({
       ...task,
@@ -418,9 +535,10 @@ async function resumeTask(taskId: string, reply: HumanReply): Promise<void> {
   runningIds.add(taskId);
   renderApp();
   try {
-    const result = await runtime.resume(task, reply);
+    const resumed = syncActiveStep(await runtime.resume(task, reply));
+    const result = await continueScenario(resumed);
     replaceTask(result);
-    showToast("人工回复已写入原 session，流程继续。 ");
+    showToast("小乘 C1 的处理已写入原 session，场景继续。 ");
   } catch (error) {
     replaceTask({
       ...task,
@@ -438,44 +556,121 @@ async function resumeTask(taskId: string, reply: HumanReply): Promise<void> {
   }
 }
 
+async function continueScenario(initial: TaskRecord): Promise<TaskRecord> {
+  let task = initial;
+  while (task.status === "completed" && task.currentStepIndex < task.steps.length - 1) {
+    task = advanceToNextStep(task);
+    replaceTask(task);
+    persistAndRender();
+    task = syncActiveStep(await runtime.start(task));
+  }
+  return task;
+}
+
+function syncActiveStep(task: TaskRecord): TaskRecord {
+  const index = task.currentStepIndex;
+  const active = task.steps[index];
+  if (!active) return task;
+  const step: TestStep = {
+    ...active,
+    expression: task.expression,
+    requestedAgent: task.requestedAgent,
+    status: task.status,
+    assignedAgent: task.assignedAgent,
+    result: task.result,
+    outcome: task.outcome,
+    error: task.error,
+    transitionCount: task.transitionCount,
+    llmCallCount: task.llmCallCount,
+    retryCount: task.retryCount,
+  };
+  return { ...task, steps: task.steps.map((item, stepIndex) => stepIndex === index ? step : item) };
+}
+
+function advanceToNextStep(task: TaskRecord): TaskRecord {
+  const nextIndex = task.currentStepIndex + 1;
+  const next = task.steps[nextIndex]!;
+  return {
+    ...task,
+    currentStepIndex: nextIndex,
+    expression: next.expression,
+    requestedAgent: next.requestedAgent,
+    status: "running",
+    currentNode: "supervisor_intake",
+    assignedAgent: null,
+    result: null,
+    outcome: null,
+    error: null,
+    humanRequest: null,
+    transitionCount: next.transitionCount,
+    llmCallCount: next.llmCallCount,
+    retryCount: next.retryCount,
+    events: [
+      ...task.events,
+      makeEvent("supervisor", "阿监推进下一步骤", `开始步骤 ${nextIndex + 1}/${task.steps.length}：${expressionText(next.expression)}。`, "info"),
+    ],
+    updatedAt: new Date().toISOString(),
+  };
+}
+
 function seedDemo(): void {
   const today = todayIso();
   const tomorrow = offsetDateIso(1);
   const seeded = [
-    createTask({ left: 7, operator: "+", right: 5 }, today, null, "加法日常检查"),
-    createTask({ left: 7, operator: "×", right: 5 }, tomorrow, null, "乘法能力检查"),
-    createTask({ left: 8, operator: "÷", right: 0 }, tomorrow, null, "异常与人工协作"),
+    createTask([{ expression: { left: 7, operator: "+", right: 5 }, requestedAgent: null }], today, "加法模块冒烟测试"),
+    createTask([{ expression: { left: 7, operator: "×", right: 5 }, requestedAgent: null }], tomorrow, "乘法模块冒烟测试"),
+    createTask([{ expression: { left: 8, operator: "÷", right: 0 }, requestedAgent: null }], tomorrow, "除法异常与 C1 协作"),
   ];
   tasks = [...seeded, ...tasks];
   selectedTaskId = seeded[0]!.id;
   persistAndRender();
-  showToast("三项演示任务已加入挂历。 ");
+  showToast("三项模块测试用例已加入挂历。 ");
 }
 
 function addBoundaryDemo(): void {
-  const task = createTask({ left: 9, operator: "×", right: 3 }, todayIso(), "add-sub", "故意越权派工");
+  const task = createTask([{ expression: { left: 9, operator: "×", right: 3 }, requestedAgent: "add-sub" }], todayIso(), "故意越权的模块测试派工");
   tasks = [task, ...tasks];
   selectedTaskId = task.id;
   persistAndRender();
-  showToast("已创建一项故意交给小加的乘法任务。 ");
+  showToast("已创建一项故意交给小加 S0 的乘法模块测试用例。 ");
 }
 
-function createTask(expression: Expression, plannedFor: string, requestedAgent: AgentId | null, title = "手动创建任务"): TaskRecord {
+function createTask(
+  inputs: Array<{ expression: Expression; requestedAgent: AgentId | null }>,
+  plannedFor: string,
+  title = "手动创建模块测试场景",
+): TaskRecord {
   const now = new Date().toISOString();
   const id = makeId("task");
+  const steps = inputs.map((input): TestStep => ({
+    id: makeId("step"),
+    expression: input.expression,
+    requestedAgent: input.requestedAgent,
+    status: "pending",
+    assignedAgent: null,
+    result: null,
+    outcome: null,
+    error: null,
+    transitionCount: 0,
+    llmCallCount: 0,
+    retryCount: 0,
+  }));
+  const first = steps[0]!;
   return {
     id,
     sessionId: makeId("thread"),
     previousSessionIds: [],
     title,
-    expression,
+    steps,
+    currentStepIndex: 0,
+    expression: first.expression,
     plannedFor,
     status: "pending",
     currentNode: "pending",
     assignedAgent: null,
-    requestedAgent,
+    requestedAgent: first.requestedAgent,
     participants: [],
-    events: [makeEvent("human", "任务加入挂历", `${expressionText(expression)}，等待人工点击运行。`, "neutral")],
+    events: [makeEvent("human", "测试场景加入挂历", `${steps.length} 个步骤：${steps.map((step) => expressionText(step.expression)).join(" → ")}。`, "neutral")],
     result: null,
     outcome: null,
     error: null,
@@ -497,14 +692,39 @@ function parseExpression(data: FormData): Expression | null {
   return parsed.success ? parsed.data : null;
 }
 
+function parseScenarioSteps(data: FormData): Array<{ expression: Expression; requestedAgent: AgentId | null }> | null {
+  const lefts = data.getAll("stepLeft");
+  const operators = data.getAll("stepOperator");
+  const rights = data.getAll("stepRight");
+  const requestedAgents = data.getAll("stepRequestedAgent");
+  if (lefts.length === 0 || lefts.length !== operators.length || lefts.length !== rights.length) return null;
+  const steps: Array<{ expression: Expression; requestedAgent: AgentId | null }> = [];
+  for (let index = 0; index < lefts.length; index += 1) {
+    const parsed = ExpressionSchema.safeParse({
+      left: Number(lefts[index]),
+      operator: operators[index],
+      right: Number(rights[index]),
+    });
+    if (!parsed.success) return null;
+    const requested = String(requestedAgents[index] ?? "");
+    if (requested && requested !== "add-sub" && requested !== "mul-div") return null;
+    steps.push({ expression: parsed.data, requestedAgent: requested ? requested as AgentId : null });
+  }
+  return steps;
+}
+
 function markActiveTasksRetryRequired(): void {
-  tasks = tasks.map((task) => isActive(task.status) ? {
-    ...task,
-    status: "retry_required",
-    currentNode: "retry_required",
-    humanRequest: null,
-    events: [...task.events, makeEvent("platform", "运行时已重载", "模型设置变化，需要创建新 session 重试。", "warning")],
-  } : task);
+  tasks = tasks.map((task) => {
+    if (!isActive(task.status)) return task;
+    return {
+      ...task,
+      status: "retry_required" as const,
+      currentNode: "retry_required",
+      humanRequest: null,
+      steps: task.steps.map((step, index) => index === task.currentStepIndex ? { ...step, status: "retry_required" as const } : step),
+      events: [...task.events, makeEvent("platform", "运行时已重载", "模型设置变化，需要从当前步骤创建新 session 重试。", "warning")],
+    };
+  });
 }
 
 function replaceTask(task: TaskRecord): void {
@@ -573,6 +793,7 @@ function formatTime(value: string): string {
 }
 
 function shortId(id: string): string { return id.split("_").at(-1)?.slice(0, 8) ?? id.slice(0, 8); }
+function scenarioText(task: TaskRecord): string { return task.steps.map((step) => expressionText(step.expression)).join(" → "); }
 function errorMessage(error: unknown): string { return error instanceof Error ? error.message : String(error); }
 function escapeHtml(value: string): string { return value.replace(/[&<>'"]/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "'": "&#39;", '"': "&quot;" })[char]!); }
 function escapeAttr(value: string): string { return escapeHtml(value); }

@@ -6,6 +6,9 @@ export type Operator = z.infer<typeof OperatorSchema>;
 export const AgentIdSchema = z.enum(["supervisor", "add-sub", "mul-div"]);
 export type AgentId = z.infer<typeof AgentIdSchema>;
 
+export const ParticipantIdSchema = z.enum(["supervisor", "add-sub", "mul-div", "mul-div-human"]);
+export type ParticipantId = z.infer<typeof ParticipantIdSchema>;
+
 export const TaskStatusSchema = z.enum([
   "pending",
   "running",
@@ -27,7 +30,7 @@ export type Expression = z.infer<typeof ExpressionSchema>;
 export const TimelineEventSchema = z.object({
   id: z.string(),
   at: z.string(),
-  actor: z.enum(["platform", "supervisor", "add-sub", "mul-div", "human"]),
+  actor: z.enum(["platform", "supervisor", "add-sub", "mul-div", "mul-div-human", "human"]),
   title: z.string(),
   detail: z.string(),
   tone: z.enum(["neutral", "info", "success", "warning", "danger"]),
@@ -35,7 +38,7 @@ export const TimelineEventSchema = z.object({
 export type TimelineEvent = z.infer<typeof TimelineEventSchema>;
 
 export const HumanRequestSchema = z.object({
-  kind: z.literal("arithmetic_exception"),
+  kind: z.enum(["arithmetic_exception", "module_test_exception"]),
   question: z.string(),
   detail: z.string(),
 });
@@ -48,18 +51,35 @@ export const HumanReplySchema = z.discriminatedUnion("action", [
 ]);
 export type HumanReply = z.infer<typeof HumanReplySchema>;
 
+export const TestStepSchema = z.object({
+  id: z.string(),
+  expression: ExpressionSchema,
+  requestedAgent: AgentIdSchema.nullable(),
+  status: TaskStatusSchema,
+  assignedAgent: AgentIdSchema.nullable(),
+  result: z.number().nullable(),
+  outcome: z.enum(["success", "invalid", "failed", "cancelled"]).nullable(),
+  error: z.string().nullable(),
+  transitionCount: z.number().int().nonnegative(),
+  llmCallCount: z.number().int().nonnegative(),
+  retryCount: z.number().int().nonnegative(),
+});
+export type TestStep = z.infer<typeof TestStepSchema>;
+
 export const TaskRecordSchema = z.object({
   id: z.string(),
   sessionId: z.string(),
   previousSessionIds: z.array(z.string()).default([]),
   title: z.string(),
+  steps: z.array(TestStepSchema).default([]),
+  currentStepIndex: z.number().int().nonnegative().default(0),
   expression: ExpressionSchema,
   plannedFor: z.string(),
   status: TaskStatusSchema,
   currentNode: z.string(),
   assignedAgent: AgentIdSchema.nullable(),
   requestedAgent: AgentIdSchema.nullable(),
-  participants: z.array(AgentIdSchema),
+  participants: z.array(ParticipantIdSchema),
   events: z.array(TimelineEventSchema),
   result: z.number().nullable(),
   outcome: z.enum(["success", "invalid", "failed", "cancelled"]).nullable(),

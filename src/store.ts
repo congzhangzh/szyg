@@ -6,8 +6,10 @@ const SETTINGS_KEY = "szyg:v1:settings";
 export const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
 export const OPENROUTER_DEFAULT_MODEL = "openrouter/free";
 
+// 默认走本地确定性演示：全新浏览器里 proxy + 空 key 会在第一次运行时
+// 向 OpenRouter 发无鉴权请求并 401。演示现场不能有这种雷。
 const DEFAULT_SETTINGS: ProxySettings = {
-  mode: "proxy",
+  mode: "demo",
   baseUrl: OPENROUTER_BASE_URL,
   model: OPENROUTER_DEFAULT_MODEL,
   apiKey: "",

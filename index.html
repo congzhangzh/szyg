@@ -3,11 +3,17 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="description" content="一个纯浏览器运行的多人物智能体平台原型" />
+    <meta name="description" content="纯浏览器运行的数字员工平台原型：SOP 规范、硬边界、人机协作与实时 LangGraph 编排" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="preload" href="/fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin />
     <title>小队 · 数字员工平台</title>
   </head>
   <body>
     <div id="app"></div>
+    <!-- 抽屉与 toast 常驻在 #app 之外：renderApp() 会全量重写 #app.innerHTML，
+         放在里面会被后台渲染销毁（并发跑多任务时渲染很频繁）。 -->
+    <div id="overlays"></div>
+    <div class="toast-stack" id="toast-stack"></div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

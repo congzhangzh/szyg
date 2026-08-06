@@ -15,6 +15,9 @@ export default defineConfig({
   use: {
     baseURL: "http://127.0.0.1:4174",
     headless: true,
+    // 测试不需要演示节奏：关掉 View Transitions 和逐节点延迟，
+    // 也避免 ::view-transition 覆盖层干扰可操作性判定
+    contextOptions: { reducedMotion: "reduce" },
     screenshot: "only-on-failure",
     trace: "retain-on-failure",
     launchOptions: {

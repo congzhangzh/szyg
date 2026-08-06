@@ -7,7 +7,7 @@ import {
 } from "@langchain/langgraph";
 import { z } from "zod";
 import type { LlmClient } from "./llm";
-import { PERSONAS, expectedAgent } from "./personas";
+import { expectedAgent, label } from "./personas";
 import {
   AgentIdSchema,
   ExpressionSchema,
@@ -51,14 +51,22 @@ type WorkflowOutput = WorkflowValues;
 const MAX_TRANSITIONS = 8;
 const MAX_LLM_CALLS = 4;
 
+/** 每经过一个图节点回调一次，让 UI 能逐节点渲染而不是等整步跑完。 */
+export type StepListener = (task: TaskRecord) => void;
+
 export class WorkflowRuntime {
   private readonly graph;
 
-  constructor(llm: LlmClient) {
+  /**
+   * @param paceMs 每个节点之间的节奏延迟。演示模式下 DemoLlmClient 零耗时，
+   *   整步在微秒内跑完，图会直接跳到终态——这个延迟是让人看清流程的，
+   *   在演示里节奏是功能不是缺陷。0 表示不限速（真实 API 自带网络延迟）。
+   */
+  constructor(llm: LlmClient, private readonly paceMs = 0) {
     this.graph = buildGraph(llm, new MemorySaver());
   }
 
-  async start(task: TaskRecord): Promise<TaskRecord> {
+  async start(task: TaskRecord, onStep?: StepListener): Promise<TaskRecord> {
     const initial: WorkflowValues = {
       taskId: task.id,
       sessionId: task.sessionId,
@@ -81,11 +89,10 @@ export class WorkflowRuntime {
       llmCallCount: 0,
       retryCount: task.retryCount,
     };
-    const output = await this.graph.invoke(initial, this.config(task.sessionId)) as WorkflowOutput;
-    return mergeOutput(task, output);
+    return this.run(task, initial, onStep);
   }
 
-  async resume(task: TaskRecord, reply: HumanReply): Promise<TaskRecord> {
+  async resume(task: TaskRecord, reply: HumanReply, onStep?: StepListener): Promise<TaskRecord> {
     const input: WorkflowValues = {
       taskId: task.id,
       sessionId: task.sessionId,
@@ -105,8 +112,30 @@ export class WorkflowRuntime {
       llmCallCount: task.llmCallCount,
       retryCount: task.retryCount,
     };
-    const output = await this.graph.invoke(input, this.config(task.sessionId)) as WorkflowOutput;
-    return mergeOutput(task, output);
+    return this.run(task, input, onStep);
+  }
+
+  /**
+   * 没有监听者时走原来的原子 invoke；有监听者时改用 stream，
+   * 每个节点产出后回调一次，这样每个任务行的 LangGraph 图才会逐节点点亮。
+   * 本图不使用 interrupt()，needs_human 是靠条件边走到 END 的，
+   * 所以 stream 与 invoke 的终态完全一致。
+   */
+  private async run(task: TaskRecord, input: WorkflowValues, onStep?: StepListener): Promise<TaskRecord> {
+    const config = this.config(task.sessionId);
+    if (!onStep) {
+      return mergeOutput(task, await this.graph.invoke(input, config) as WorkflowOutput);
+    }
+    let latest: WorkflowOutput | null = null;
+    let first = true;
+    for await (const chunk of await this.graph.stream(input, { ...config, streamMode: "values" })) {
+      latest = chunk as WorkflowOutput;
+      // 第一帧是输入态本身，没有新信息，不必为它停顿。
+      if (!first && this.paceMs > 0) await sleep(this.paceMs);
+      first = false;
+      onStep(mergeOutput(task, latest));
+    }
+    return latest ? mergeOutput(task, latest) : task;
   }
 
   private config(threadId: string) {
@@ -114,14 +143,18 @@ export class WorkflowRuntime {
   }
 }
 
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 function buildGraph(llm: LlmClient, checkpointer: MemorySaver) {
   const supervisorIntake: typeof WorkflowState.Node = async (state) => {
-    if (budgetExceeded(state)) return failForBudget(state, "阿监受理");
+    if (budgetExceeded(state)) return failForBudget(state, `${label("supervisor")}受理`);
     try {
       const decision = await llm.supervise(state.expression);
       const assignedAgent = state.requestedAgent ?? decision.targetAgent;
       const requestedDetail = state.requestedAgent
-        ? `人工指定 ${PERSONAS[state.requestedAgent].name}；阿监建议 ${PERSONAS[decision.targetAgent].name}。`
+        ? `人工指定 ${label(state.requestedAgent)}；阿监建议 ${label(decision.targetAgent)}。`
         : decision.message;
       return {
         assignedAgent,
@@ -131,19 +164,19 @@ function buildGraph(llm: LlmClient, checkpointer: MemorySaver) {
         llmCallCount: state.llmCallCount + 1,
         events: [
           ...state.events,
-          makeEvent("supervisor", "阿监完成派工", requestedDetail, "info"),
+          makeEvent("supervisor", `${label("supervisor")}完成派工`, requestedDetail, "info"),
         ],
       };
     } catch (error) {
-      return failUpdate(state, "阿监无法识别测试用例", errorMessage(error), true);
+      return failUpdate(state, `${label("supervisor")}无法识别测试用例`, errorMessage(error), true);
     }
   };
 
   const capabilityGuard: typeof WorkflowState.Node = (state) => {
     const expected = expectedAgent(state.expression.operator);
     if (state.assignedAgent !== expected) {
-      const chosen = state.assignedAgent ? PERSONAS[state.assignedAgent].name : "未知人物";
-      const detail = `${chosen} 无权测试 ${state.expression.operator} 模块。该用例应由 ${PERSONAS[expected].name} 负责。`;
+      const chosen = state.assignedAgent ? label(state.assignedAgent) : "未知人物";
+      const detail = `${chosen} 无权测试 ${state.expression.operator} 模块。该用例应由 ${label(expected)} 负责。`;
       return {
         status: "failed",
         outcome: "failed",
@@ -161,7 +194,7 @@ function buildGraph(llm: LlmClient, checkpointer: MemorySaver) {
         makeEvent(
           "platform",
           "能力边界通过",
-          `${PERSONAS[state.assignedAgent].name} 获得本模块测试授权。`,
+          `${label(state.assignedAgent)} 获得本模块测试授权。`,
           "success",
         ),
       ],
@@ -188,7 +221,7 @@ function buildGraph(llm: LlmClient, checkpointer: MemorySaver) {
         humanReply: null,
         currentNode: "supervisor_close",
         transitionCount: state.transitionCount + 1,
-        events: [...state.events, makeEvent("mul-div-human", "小乘 C1 取消用例", "该测试用例不再继续执行。", "warning")],
+        events: [...state.events, makeEvent("mul-div-human", `${label("mul-div-human")} 取消用例`, "该测试用例不再继续执行。", "warning")],
       };
     }
     if (reply.action === "mark_invalid") {
@@ -227,7 +260,7 @@ function buildGraph(llm: LlmClient, checkpointer: MemorySaver) {
       transitionCount: state.transitionCount + 1,
       events: [
         ...state.events,
-        makeEvent("mul-div-human", "小乘 C1 修改测试用例", `新用例为 ${expressionText(reply.expression)}。`, "info"),
+        makeEvent("mul-div-human", `${label("mul-div-human")} 修改测试用例`, `新用例为 ${expressionText(reply.expression)}。`, "info"),
       ],
     };
   };
@@ -261,7 +294,7 @@ function buildGraph(llm: LlmClient, checkpointer: MemorySaver) {
       llmCallCount,
       events: [
         ...state.events,
-        makeEvent("supervisor", "阿监完成收口", summary, status === "completed" ? "success" : "warning"),
+        makeEvent("supervisor", `${label("supervisor")}完成收口`, summary, status === "completed" ? "success" : "warning"),
       ],
     };
   };
@@ -318,7 +351,7 @@ function buildGraph(llm: LlmClient, checkpointer: MemorySaver) {
 
 function makeWorkerNode(agent: Exclude<AgentId, "supervisor">, llm: LlmClient): typeof WorkflowState.Node {
   return async (state) => {
-    if (budgetExceeded(state)) return failForBudget(state, PERSONAS[agent].name);
+    if (budgetExceeded(state)) return failForBudget(state, label(agent));
     try {
       const decision = await llm.work(agent, state.expression);
       const base = {
@@ -332,7 +365,7 @@ function makeWorkerNode(agent: Exclude<AgentId, "supervisor">, llm: LlmClient): 
           outcome: "failed" as const,
           error: decision.reason,
           currentNode: "supervisor_close",
-          events: [...state.events, makeEvent(agent, `${PERSONAS[agent].name} 拒绝测试用例`, decision.message, "danger")],
+          events: [...state.events, makeEvent(agent, `${label(agent)} 拒绝测试用例`, decision.message, "danger")],
         };
       }
       if (decision.action === "needs_human") {
@@ -340,7 +373,7 @@ function makeWorkerNode(agent: Exclude<AgentId, "supervisor">, llm: LlmClient): 
       }
       const expectedTool = toolForOperator(state.expression.operator);
       if (decision.tool !== expectedTool || !isToolAllowed(agent, decision.tool)) {
-        const detail = `${PERSONAS[agent].name} 尝试使用未授权工具 ${decision.tool}，平台已阻止。`;
+        const detail = `${label(agent)} 尝试使用未授权工具 ${decision.tool}，平台已阻止。`;
         return {
           ...base,
           status: "failed" as const,
@@ -364,14 +397,14 @@ function makeWorkerNode(agent: Exclude<AgentId, "supervisor">, llm: LlmClient): 
           ...state.events,
           makeEvent(
             agent,
-            `${PERSONAS[agent].name} 完成模块测试`,
+            `${label(agent)} 完成模块测试`,
             `${decision.message} 模块实际输出 ${toolResult.value}。`,
             "success",
           ),
         ],
       };
     } catch (error) {
-      return failUpdate(state, `${PERSONAS[agent].name} 执行失败`, errorMessage(error), true);
+      return failUpdate(state, `${label(agent)} 执行失败`, errorMessage(error), true);
     }
   };
 }
@@ -394,7 +427,7 @@ function humanRequestUpdate(
     },
     participants: uniqueParticipants([...state.participants, "mul-div-human"]),
     currentNode: "human_review",
-    events: [...state.events, makeEvent(agent, `${PERSONAS[agent].name} 提交小乘 C1`, message, "warning")],
+    events: [...state.events, makeEvent(agent, `${label(agent)} 提交小乘 C1`, message, "warning")],
   };
 }
 

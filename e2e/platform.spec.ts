@@ -27,17 +27,42 @@ async function useDemo(page: Page): Promise<void> {
   await expect(page.getByText("本地演示代理", { exact: true })).toBeVisible();
 }
 
-test("Banner 用职责图展示数字员工与碳基员工的交接", async ({ page }) => {
+/** 新建场景在抽屉里：打开 → 提交 → 抽屉关闭。 */
+async function submitComposer(page: Page): Promise<void> {
+  await page.getByRole("button", { name: "新建场景" }).click();
+  const composer = page.locator("#composer-dialog");
+  await expect(composer).toBeVisible();
+  await composer.getByRole("button", { name: "场景加入挂历" }).click();
+  await expect(composer).toBeHidden();
+}
+
+test("Banner 是 SOP 规范：工序、承担方、边界与核心主张都在屏幕上", async ({ page }) => {
   await useDemo(page);
-  const map = page.locator(".role-map");
-  await expect(map).toContainText("阿监");
-  await expect(map).toContainText("测试管理");
-  await expect(map).toContainText("小加 S0");
-  await expect(map).toContainText("加减模块测试数字员工");
-  await expect(map).toContainText("小乘 S1");
-  await expect(map).toContainText("小乘 C1");
-  await expect(map).toContainText("异常 →");
-  await expect(map).toContainText("乘除模块测试碳基员工");
+  const sop = page.locator(".sop");
+
+  // 五道工序：④ 主线 + 人工判定支线
+  await expect(sop.locator(".sop-step")).toHaveCount(5);
+  await expect(sop.locator(".sop-step.is-silicon")).toHaveCount(3);
+  await expect(sop.locator(".sop-step.is-platform")).toHaveCount(1);
+  await expect(sop.locator(".sop-step.is-carbon")).toHaveCount(1);
+
+  // 每道工序都写明 ✓ 能做 / ✗ 不能做；守卫工序印着整场的论点
+  await expect(sop.locator(".sop-cannot")).toHaveCount(5);
+  await expect(sop.locator(".sop-step.is-platform")).toContainText("模型输出不能绕过");
+  await expect(sop.locator(".sop-escalation")).toContainText("仅异常");
+
+  // 职能优先的称呼 + 职级
+  for (const fn of ["测试管理", "加减模块测试", "乘除模块测试", "乘除人工判定"]) {
+    await expect(sop).toContainText(fn);
+  }
+  for (const grade of ["M", "S0", "S1", "C1"]) {
+    await expect(sop.locator(".sop-grade", { hasText: grade }).first()).toBeVisible();
+  }
+
+  // 核心主张与诚实标注
+  await expect(sop).toContainText("例外沉淀回 SOP");
+  await expect(sop.locator(".sop-model")).toContainText("非实测数据");
+  await expect(sop.locator(".sop-counts")).toContainText("硬边界拦截");
 });
 
 test("用户运行加法模块测试，刷新后仍能看到人物分工与结果", async ({ page }) => {
@@ -58,7 +83,7 @@ test("用户运行加法模块测试，刷新后仍能看到人物分工与结�
 
 test("一个场景按顺序执行 3 + 5 和 7 ÷ 4", async ({ page }) => {
   await useDemo(page);
-  await page.getByRole("button", { name: "场景加入挂历" }).click();
+  await submitComposer(page);
 
   const detail = page.locator(".detail-panel");
   await expect(detail.locator(".scenario-step")).toHaveCount(2);
@@ -81,7 +106,16 @@ test("平台在真实页面中阻止小加 S0 测试乘法模块", async ({ page
   await detail.getByRole("button", { name: "人工点击运行" }).click();
   await expect(detail).toContainText("已失败");
   await expect(detail).toContainText("小加 S0 无权测试 × 模块");
+
+  // 拦截时刻：整宽拦截块 + 「平台强制」声明 + 行内图守卫节点转红
+  const interception = detail.locator(".interception");
+  await expect(interception).toBeVisible();
+  await expect(interception).toContainText("由平台代码强制执行，不依赖模型自觉");
+  await expect(page.locator(".bench-record.is-open .lg-node.is-blocked")).toHaveCount(1);
   await expect(page.locator(".timeline-panel")).toContainText("能力守卫拒绝越权");
+
+  // 看点计数：硬边界拦截 0 → 1
+  await expect(page.locator(".sop-counts .count.is-danger b")).toHaveText("1");
 });
 
 test("除零暂停后，人能在同一 session 修改并恢复", async ({ page }) => {
@@ -102,6 +136,26 @@ test("除零暂停后，人能在同一 session 修改并恢复", async ({ page 
   await expect(detail.locator(".result-number")).toHaveText("4");
   await expect(sessionFact).toHaveText(sessionBefore ?? "");
   await expect(page.locator(".timeline-panel")).toContainText("小乘 C1 修改测试用例");
+});
+
+test("多个任务同时在各自的 LangGraph 线程中推进", async ({ page }) => {
+  await useDemo(page);
+  await page.getByRole("button", { name: "载入三项演示" }).click();
+  await page.getByRole("button", { name: "全部运行" }).click();
+
+  const rows = page.locator(".task-card");
+  await expect(rows.filter({ hasText: "7 + 5" })).toContainText("已完成");
+  await expect(rows.filter({ hasText: "7 × 5" })).toContainText("已完成");
+  await expect(rows.filter({ hasText: "8 ÷ 0" })).toContainText("等待人工");
+
+  // 每行有自己的 thread，互不相同；除零行的图停在人工判定节点
+  const threads = await page.locator(".task-card .lg-thread").allTextContents();
+  expect(new Set(threads).size).toBe(threads.length);
+  await expect(
+    page.locator(".bench-record")
+      .filter({ has: page.locator(".task-card", { hasText: "8 ÷ 0" }) })
+      .locator(".lg-node.is-active"),
+  ).toContainText("判定");
 });
 
 test("浏览器通过可配置 API 完成完整任务，同时 Mock OpenRouter", async ({ page }) => {
@@ -136,7 +190,7 @@ test("浏览器通过可配置 API 完成完整任务，同时 Mock OpenRouter",
     model: "openrouter/free",
     apiKey: "e2e-only-key",
   });
-  await page.getByRole("button", { name: "加入挂历" }).click();
+  await submitComposer(page);
   await page.locator(".detail-panel").getByRole("button", { name: "人工点击运行" }).click();
 
   await expect(page.locator(".detail-panel .result-number")).toHaveText("1.75");

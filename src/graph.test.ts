@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { WorkflowRuntime } from "./graph";
 import { DemoLlmClient } from "./llm";
+import { PERSONAS } from "./personas";
 import type { AgentId, Expression, TaskRecord } from "./types";
 
 function task(
@@ -59,7 +60,8 @@ describe("测试团队工作流", () => {
     expect(result.assignedAgent).toBe("add-sub");
     expect(result.participants).toEqual(["supervisor", "add-sub"]);
     expect(result.result).toBe(12);
-    expect(result.events.some((event) => event.title === "阿监完成收口")).toBe(true);
+    // 断言执行者 + 动作，而不是复述实现拼出的字符串
+    expect(result.events.some((e) => e.actor === "supervisor" && e.title.includes("完成收口"))).toBe(true);
   });
 
   it("阿监把乘法模块用例交给小乘 S1", async () => {
@@ -109,6 +111,41 @@ describe("测试团队工作流", () => {
     expect(resumed.outcome).toBe("success");
     expect(resumed.result).toBe(4);
     expect(resumed.retryCount).toBe(1);
-    expect(resumed.events.some((event) => event.title === "小乘 C1 修改测试用例")).toBe(true);
+    expect(resumed.events.some((e) => e.actor === "mul-div-human" && e.title.includes("修改测试用例"))).toBe(true);
+  });
+
+  it("面向用户的事件用职能优先的称呼，管理层不必记昵称", async () => {
+    const result = await new WorkflowRuntime(new DemoLlmClient()).start(
+      task({ left: 7, operator: "+", right: 5 }),
+    );
+
+    const byAgent = result.events.filter((e) => e.actor === "add-sub");
+    expect(byAgent.length).toBeGreaterThan(0);
+    for (const event of byAgent) {
+      expect(event.title).toContain(PERSONAS["add-sub"].fn);   // "加减模块测试"
+      expect(event.title).toContain(PERSONAS["add-sub"].name); // "小加 S0"
+      // 职能在前，昵称在后——这样旧文案仍是新文案的子串
+      expect(event.title.indexOf(PERSONAS["add-sub"].fn))
+        .toBeLessThan(event.title.indexOf(PERSONAS["add-sub"].name));
+    }
+  });
+
+  it("流式执行逐节点回调，且终态与原子执行一致", async () => {
+    const seen: string[] = [];
+    const streamed = await new WorkflowRuntime(new DemoLlmClient()).start(
+      task({ left: 7, operator: "+", right: 5 }),
+      (snapshot) => seen.push(snapshot.currentNode),
+    );
+    const atomic = await new WorkflowRuntime(new DemoLlmClient()).start(
+      task({ left: 7, operator: "+", right: 5 }),
+    );
+
+    // 每个任务行的 LangGraph 图靠这些中间帧逐节点点亮
+    expect(seen.length).toBeGreaterThan(1);
+    expect(seen).toContain("capability_guard");
+    expect(streamed.status).toBe(atomic.status);
+    expect(streamed.result).toBe(atomic.result);
+    expect(streamed.participants).toEqual(atomic.participants);
+    expect(streamed.events.map((e) => e.title)).toEqual(atomic.events.map((e) => e.title));
   });
 });

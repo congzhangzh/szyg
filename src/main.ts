@@ -1,7 +1,8 @@
 import "./style.css";
-import { WorkflowRuntime } from "./graph";
+import { WorkflowRuntime, type StepListener } from "./graph";
+import * as icons from "./icons";
 import { createLlmClient } from "./llm";
-import { PERSONAS } from "./personas";
+import { PERSONAS, label } from "./personas";
 import {
   OPENROUTER_BASE_URL,
   OPENROUTER_DEFAULT_MODEL,
@@ -30,228 +31,468 @@ import {
 } from "./types";
 
 const app = document.querySelector<HTMLDivElement>("#app")!;
+const overlays = document.querySelector<HTMLDivElement>("#overlays")!;
+
+/**
+ * 一个开关同时控制两件事：View Transitions 和图节点之间的节奏延迟。
+ * Playwright 用 `reducedMotion: "reduce"` 关掉它们——测试不需要演示节奏，
+ * 也不希望 ::view-transition 覆盖层干扰可操作性判定。
+ */
+const REDUCED = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+const PACE_MS = REDUCED ? 0 : 360;
+
 let tasks = loadTasks();
 let settings = loadSettings();
 let runtime = createRuntime();
 let selectedTaskId = tasks[0]?.id ?? null;
 const runningIds = new Set<string>();
-
-renderApp();
+let transitioning = false;
 
 function createRuntime(): WorkflowRuntime {
-  return new WorkflowRuntime(createLlmClient(settings));
+  return new WorkflowRuntime(createLlmClient(settings), PACE_MS);
 }
+
+// ─────────────────────────────────────────────────────────── SOP 规范定义
+
+type Substrate = "silicon" | "carbon" | "platform";
+
+interface SopStep {
+  no: string;
+  title: string;
+  substrate: Substrate;
+  actors: readonly ParticipantId[];
+  can: string;
+  cannot: string;
+}
+
+/**
+ * Banner 里的 SOP 是「规范」：静态、带角色与边界标注。
+ * 每个任务行里的图才是这套规范的「实例」，会逐节点点亮。
+ * substrate 讲的是这一道工序由什么承担，与 Persona.kind（角色类型）不是一回事：
+ * 阿监是管理角色，但它由模型驱动，所以受理与收口两道工序都是硅基。
+ */
+const SOP_STEPS: readonly SopStep[] = [
+  {
+    no: "①", title: "受理识别", substrate: "silicon", actors: ["supervisor"],
+    can: "识别归属 · 派工", cannot: "不执行被测模块",
+  },
+  {
+    no: "②", title: "能力守卫", substrate: "platform", actors: [],
+    can: "校验人物与工具权限", cannot: "模型输出不能绕过",
+  },
+  {
+    no: "③", title: "模块执行", substrate: "silicon", actors: ["add-sub", "mul-div"],
+    can: "按模块分流执行", cannot: "越模块一律拒绝",
+  },
+  {
+    no: "④", title: "收口记录", substrate: "silicon", actors: ["supervisor"],
+    can: "汇总结论 · 归档", cannot: "不修改测试结果",
+  },
+  {
+    no: "⑤", title: "人工判定", substrate: "carbon", actors: ["mul-div-human"],
+    can: "修改 · 标记无效 · 取消", cannot: "不绕过权限边界",
+  },
+];
+
+/** 每行那张实例图的节点，对应真实的 LangGraph 节点 id。 */
+const GRAPH_NODES = [
+  { key: "supervisor_intake", short: "受理" },
+  { key: "capability_guard", short: "守卫" },
+  { key: "worker", short: "执行" },
+  { key: "human_review", short: "判定" },
+  { key: "supervisor_close", short: "收口" },
+] as const;
+
+type NodeState = "pending" | "active" | "done" | "blocked";
+
+// ─────────────────────────────────────────────────────────── 渲染入口
 
 function renderApp(): void {
-  const selected = tasks.find((task) => task.id === selectedTaskId) ?? tasks[0] ?? null;
-  if (selected && selectedTaskId !== selected.id) selectedTaskId = selected.id;
-  app.innerHTML = `
-    <div class="app-shell">
-      <header class="topbar">
-        <div>
-          <div class="brand">
-            <div class="brand-mark">队</div>
-            <div>
-              <h1>小队 · 数字员工平台</h1>
-              <p class="subtitle">人物优先的算术模块测试团队 · LangGraph.js 原型</p>
-            </div>
-          </div>
-          <span class="mode-pill ${settings.mode === "proxy" ? "proxy" : ""}">${settings.mode === "proxy" ? "兼容 API" : "本地演示代理"}</span>
-        </div>
-        <div class="header-actions">
-          <button class="btn soft" data-action="seed-demo">载入三项演示</button>
-          <button class="btn" data-action="seed-boundary">添加越权任务</button>
-          <button class="btn danger" data-action="clear-all" ${tasks.length ? "" : "disabled"}>清空记录</button>
-        </div>
-      </header>
-
-      ${renderRoleChart()}
-      ${renderSettings()}
-      ${renderComposer()}
-
-      <section class="persona-grid">
-        ${Object.values(PERSONAS).map(renderPersona).join("")}
-      </section>
-
-      <section class="workspace">
-        ${renderTaskPanel(selected)}
-        ${renderDetailPanel(selected)}
-        ${renderTimelinePanel(selected)}
-      </section>
-    </div>
-    <div class="toast-stack" id="toast-stack"></div>
-  `;
-  bindEvents();
+  if (REDUCED || !document.startViewTransition || transitioning) return paint();
+  transitioning = true;
+  const vt = document.startViewTransition(() => paint());
+  vt.ready.catch(() => {});
+  vt.finished.catch(() => {}).finally(() => { transitioning = false; });
 }
 
-function renderRoleChart(): string {
-  const manager = PERSONAS.supervisor;
-  const addTester = PERSONAS["add-sub"];
-  const mulTester = PERSONAS["mul-div"];
-  const humanTester = PERSONAS["mul-div-human"];
+function paint(): void {
+  const selected = tasks.find((task) => task.id === selectedTaskId) ?? tasks[0] ?? null;
+  if (selected && selectedTaskId !== selected.id) selectedTaskId = selected.id;
+  const scroll = captureScroll();
+  app.innerHTML = `
+    <div class="app-shell">
+      ${renderTopbar()}
+      ${renderSop()}
+      ${renderWorkbench(selected)}
+    </div>
+  `;
+  restoreScroll(scroll);
+}
+
+/** 并发跑多个任务时渲染很频繁，不保住滚动位置的话表格会疯狂跳回顶部。 */
+function captureScroll(): number[] {
+  return [...app.querySelectorAll<HTMLElement>(".panel-scroll")].map((el) => el.scrollTop);
+}
+
+function restoreScroll(values: number[]): void {
+  app.querySelectorAll<HTMLElement>(".panel-scroll").forEach((el, index) => {
+    const value = values[index];
+    if (value) el.scrollTop = value;
+  });
+}
+
+// ─────────────────────────────────────────────────────────── 顶栏
+
+function renderTopbar(): string {
+  const proxy = settings.mode === "proxy";
   return `
-    <section class="role-map" aria-label="人物职责与交接图">
-      <div class="role-map-heading">
-        <div><div class="eyebrow">Role orchestration</div><h2>人物职责与交接</h2></div>
-        <span>测试用例按模块分流，只有异常进入碳基员工</span>
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark">${icons.iconGrid()}</span>
+        <span class="brand-text">
+          <h1>小队 · 数字员工平台</h1>
+          <p class="subtitle">硅基 + 碳基协同迭代 SOP · LangGraph.js 原型</p>
+        </span>
       </div>
-      <div class="role-map-flow">
-        <div class="role-box manager"><strong>${manager.name}</strong><span>${manager.role}</span><small>计划 · 派工 · 收口</small></div>
-        <span class="role-arrow">→</span>
-        <div class="role-routes">
-          <div class="role-route">
-            <span class="route-tag">＋／－ 用例</span>
-            <span class="role-arrow">→</span>
-            <div class="role-box silicon"><strong>${addTester.name}</strong><span>${addTester.role}</span><small>自动执行并记录输出</small></div>
-          </div>
-          <div class="role-route">
-            <span class="route-tag">×／÷ 用例</span>
-            <span class="role-arrow">→</span>
-            <div class="role-box silicon"><strong>${mulTester.name}</strong><span>${mulTester.role}</span><small>自动执行 · 识别异常</small></div>
-            <span class="exception-link">异常 →</span>
-            <div class="role-box carbon"><strong>${humanTester.name}</strong><span>${humanTester.role}</span><small>修改 · 无效 · 取消</small></div>
+      <div class="header-actions">
+        <span class="mode-pill ${proxy ? "proxy" : ""}">${proxy ? "兼容 API" : "本地演示代理"}</span>
+        <button class="btn" data-action="open-settings">模型设置</button>
+        <button class="btn soft" data-action="seed-demo">载入三项演示</button>
+        <button class="btn" data-action="seed-boundary">添加越权任务</button>
+        <button class="btn danger" data-action="clear-all" ${tasks.length ? "" : "disabled"}>清空记录</button>
+      </div>
+    </header>
+  `;
+}
+
+// ─────────────────────────────────────────────────────────── Banner：SOP 规范
+
+function renderSop(): string {
+  const busy = new Set<ParticipantId>();
+  for (const task of tasks) {
+    if (isActive(task.status)) task.participants.forEach((id) => busy.add(id));
+  }
+
+  const main = SOP_STEPS.slice(0, 4)
+    .map((step, index) => `${index ? `<span class="sop-link" aria-hidden="true"></span>` : ""}${renderSopStep(step, busy)}`)
+    .join("");
+
+  return `
+    <section class="sop" aria-label="模块测试 SOP">
+      <div class="sop-head">
+        <div>
+          <div class="eyebrow">Standard operating procedure</div>
+          <h2>模块测试 SOP</h2>
+        </div>
+        <p class="sop-lede">测试用例按模块分流，只有边界外的例外才进入碳基员工</p>
+      </div>
+
+      <div class="sop-body">
+        <div class="sop-flow">
+          ${main}
+          <div class="sop-branch">
+            <span class="sop-escalation">仅异常升级</span>
+            ${renderSopStep(SOP_STEPS[4]!, busy)}
+            <span class="sop-return">判定后回到 ④ 收口</span>
           </div>
         </div>
+        ${renderSopModel()}
       </div>
+
+      <p class="sop-thesis">
+        <b>硅基承担稳定重复的部分 · 碳基只处理边界外的例外</b>
+        <span>例外沉淀回 SOP，下一版硅基承担更多 —— 产出稳态，成本递减</span>
+      </p>
+
+      ${renderSopCounts()}
     </section>
   `;
 }
 
-function renderSettings(): string {
-  return `
-    <details class="panel settings">
-      <summary>模型连接设置 · ${settings.mode === "proxy" ? escapeHtml(settings.model || "未填写模型") : "本地确定性演示"}</summary>
-      <form id="settings-form" class="settings-grid">
-        <div class="field">
-          <label for="proxy-mode">运行模式</label>
-          <select class="input" id="proxy-mode" name="mode">
-            <option value="demo" ${settings.mode === "demo" ? "selected" : ""}>本地演示</option>
-            <option value="proxy" ${settings.mode === "proxy" ? "selected" : ""}>OpenAI-compatible API</option>
-          </select>
-        </div>
-        <div class="field">
-          <label for="proxy-url">API 地址</label>
-          <input class="input" id="proxy-url" name="baseUrl" placeholder="${OPENROUTER_BASE_URL}" value="${escapeAttr(settings.baseUrl)}" />
-        </div>
-        <div class="field">
-          <label for="proxy-model">模型名</label>
-          <input class="input" id="proxy-model" name="model" placeholder="${OPENROUTER_DEFAULT_MODEL}" value="${escapeAttr(settings.model)}" />
-        </div>
-        <div class="field">
-          <label for="proxy-token">API Key（可选）</label>
-          <input class="input" id="proxy-token" name="apiKey" type="password" autocomplete="off" placeholder="内网免鉴权模型可留空" value="${escapeAttr(settings.apiKey)}" />
-        </div>
-        <button class="btn primary" type="submit">保存并重载人物</button>
-      </form>
-      <div class="settings-note">默认预填 OpenRouter 与 <code>openrouter/free</code>。地址、模型和密钥都保存在本浏览器配置中；替换为自有 OpenAI-compatible 服务时不需要修改工作流。</div>
-    </details>
-  `;
-}
+function renderSopStep(step: SopStep, busy: Set<ParticipantId>): string {
+  const active = step.actors.some((id) => busy.has(id));
+  const badge = step.substrate === "platform" ? "平台" : step.substrate === "carbon" ? "碳基" : "硅基";
+  const actors = step.actors.length
+    ? step.actors.map((id) => renderSopActor(id, busy.has(id))).join("")
+    : `<div class="sop-actor is-code">
+         <span class="sop-avatar">${icons.iconPlatform()}</span>
+         <span class="sop-actor-text"><b>平台代码</b><small>不由任何角色执行</small></span>
+       </div>`;
 
-function renderComposer(): string {
   return `
-    <form id="task-form" class="panel composer">
-      <div class="panel-header" style="padding:0 0 12px">
-        <div><div class="eyebrow">Create scenario</div><h2>添加多步骤测试场景</h2></div>
-        <span class="composer-hint">步骤按顺序执行，可跨 S0 / S1 / C1</span>
-      </div>
-      <div class="scenario-meta">
-        <div class="field"><label>场景名称</label><input class="input" name="title" value="跨模块回归场景" required /></div>
-        <div class="field"><label>计划日期</label><input class="input" name="plannedFor" type="date" value="${todayIso()}" required /></div>
-      </div>
-      <div class="step-editor-head"><span>测试步骤</span><span id="step-count">2 steps</span></div>
-      <div class="step-editor" id="step-editor">
-        ${renderStepEditor(0, { left: 3, operator: "+", right: 5 }, null)}
-        ${renderStepEditor(1, { left: 7, operator: "÷", right: 4 }, null)}
-      </div>
-      <div class="composer-actions">
-        <button class="btn soft" type="button" data-composer-action="add-step">＋ 添加步骤</button>
-        <button class="btn primary" type="submit">场景加入挂历</button>
-      </div>
-    </form>
-  `;
-}
-
-function renderStepEditor(index: number, expression: Expression = { left: 1, operator: "+", right: 1 }, requestedAgent: AgentId | null = null): string {
-  return `
-    <div class="step-editor-row" data-step-row>
-      <span class="step-number">${index + 1}</span>
-      <div class="field"><label>左值</label><input class="input" name="stepLeft" type="number" step="any" value="${expression.left}" required /></div>
-      <div class="field"><label>运算</label><select class="input" name="stepOperator">${["+", "-", "×", "÷"].map((operator) => `<option ${operator === expression.operator ? "selected" : ""}>${operator}</option>`).join("")}</select></div>
-      <div class="field"><label>右值</label><input class="input" name="stepRight" type="number" step="any" value="${expression.right}" required /></div>
-      <div class="field"><label>派工边界</label><select class="input" name="stepRequestedAgent"><option value="">阿监自动派工</option><option value="add-sub" ${requestedAgent === "add-sub" ? "selected" : ""}>强制小加 S0</option><option value="mul-div" ${requestedAgent === "mul-div" ? "selected" : ""}>强制小乘 S1</option></select></div>
-      <button class="step-remove" type="button" data-composer-action="remove-step" aria-label="删除步骤 ${index + 1}">×</button>
-    </div>
-  `;
-}
-
-function renderPersona(persona: (typeof PERSONAS)[ParticipantId]): string {
-  const active = tasks.find((task) => isActive(task.status) && task.participants.includes(persona.id));
-  return `
-    <article class="panel persona-card" style="--accent:${persona.accent}">
-      <div class="persona-top">
-        <div class="persona-id"><div class="avatar">${persona.emoji}</div><div><div class="persona-name">${persona.name}</div><div class="persona-role">${persona.role}</div></div></div>
-        <span class="availability ${active ? "busy" : ""}">${active ? "工作中" : "空闲"}</span>
-      </div>
-      <p class="persona-desc">${persona.responsibility}</p>
-      <div class="tool-list">${persona.allowedTools.map((tool) => `<span class="tool-chip">${tool}</span>`).join("")}</div>
-      <div class="forbidden">边界：${persona.forbidden}</div>
+    <article class="sop-step is-${step.substrate} ${active ? "is-busy" : ""}">
+      <header class="sop-step-head">
+        <span class="sop-step-no">${step.no}</span>
+        <h3>${step.title}</h3>
+        <span class="sop-substrate">${badge}</span>
+      </header>
+      <div class="sop-actors">${actors}</div>
+      <ul class="sop-rules">
+        <li class="sop-can"><span aria-hidden="true">✓</span>${escapeHtml(step.can)}</li>
+        <li class="sop-cannot"><span aria-hidden="true">✗</span>${escapeHtml(step.cannot)}</li>
+      </ul>
     </article>
   `;
 }
 
-function renderTaskPanel(selected: TaskRecord | null): string {
+function renderSopActor(id: ParticipantId, busy: boolean): string {
+  const persona = PERSONAS[id];
+  return `
+    <div class="sop-actor" style="--accent:${persona.accent}">
+      <span class="sop-avatar">${persona.icon}</span>
+      <span class="sop-actor-text">
+        <b>${escapeHtml(persona.fn)}</b>
+        <small>${escapeHtml(persona.name)}<span class="sop-grade">${escapeHtml(persona.grade)}</span></small>
+      </span>
+      <span class="sop-dot ${busy ? "is-busy" : ""}" title="${busy ? "工作中" : "空闲"}"></span>
+    </div>
+  `;
+}
+
+/**
+ * 运营模型：产出持平、碳基占比递减。
+ * 这是「模型」不是「实测」，所以图上必须写清楚——被追问数据来源时这是护身符。
+ */
+function renderSopModel(): string {
+  const output = [[0, 26], [50, 25], [100, 26]];
+  const carbon = [[0, 20], [50, 42], [100, 62]];
+  const line = (points: number[][]) => points.map(([x, y]) => `${x},${y}`).join(" ");
+  const dots = (points: number[][], cls: string) =>
+    points.map(([x, y]) => `<circle class="${cls}" cx="${x}" cy="${y}" r="3.4" />`).join("");
+
+  return `
+    <aside class="sop-model" aria-label="运营模型示意">
+      <div class="sop-model-head">
+        <b>运营模型</b>
+        <span class="sop-model-note">非实测数据 · 示意</span>
+      </div>
+      <svg class="sop-model-chart" viewBox="0 0 100 76" role="img"
+           aria-label="示意：随 SOP 迭代，产出保持稳态，碳基介入占比下降">
+        <line class="grid" x1="0" y1="26" x2="100" y2="26" />
+        <polyline class="line-output" points="${line(output)}" />
+        <polyline class="line-carbon" points="${line(carbon)}" />
+        ${dots(output, "dot-output")}
+        ${dots(carbon, "dot-carbon")}
+        <text class="tick" x="0" y="74">v1</text>
+        <text class="tick" x="50" y="74" text-anchor="middle">v2</text>
+        <text class="tick" x="100" y="74" text-anchor="end">v3</text>
+      </svg>
+      <ul class="sop-model-legend">
+        <li><i class="swatch-output"></i>产出 · 稳态</li>
+        <li><i class="swatch-carbon"></i>碳基介入占比 · 递减</li>
+      </ul>
+    </aside>
+  `;
+}
+
+function renderSopCounts(): string {
+  let blocked = 0;
+  let carbon = 0;
+  let events = 0;
+  for (const task of tasks) {
+    for (const event of task.events) {
+      events += 1;
+      if (event.title === "能力守卫拒绝越权" || event.title === "工具权限拒绝") blocked += 1;
+      if (event.actor === "mul-div-human") carbon += 1;
+    }
+  }
+  const tile = (value: string, name: string, hint: string, tone = "") =>
+    `<div class="count ${tone}"><b>${value}</b><span>${name}</span><small>${hint}</small></div>`;
+
+  return `
+    <div class="sop-counts">
+      <span class="sop-counts-label">本场真实计数</span>
+      ${tile(String(blocked), "硬边界拦截", "平台强制，非模型自觉", blocked ? "is-danger" : "")}
+      ${tile(String(carbon), "碳基介入", "只在边界外发生", carbon ? "is-carbon" : "")}
+      ${tile(String(events), "结构化交接", "每一步都可复核")}
+      ${tile("4 · 8 · 1", "每步上限", "模型调用 · 状态转换 · 人工修改")}
+    </div>
+  `;
+}
+
+// ─────────────────────────────────────────────────────────── 工作台（多维表格）
+
+function renderWorkbench(selected: TaskRecord | null): string {
+  const runnable = tasks.filter((task) => canStart(task.status)).length;
   const groups = groupTasksByDay(tasks);
   return `
-    <section class="panel task-panel">
-      <div class="panel-header"><div><div class="eyebrow">Test calendar</div><h2>测试挂历 · ${tasks.length}</h2></div></div>
-      <div class="panel-scroll">
-        ${tasks.length === 0 ? `<div class="empty-state"><div class="empty-icon">○</div><div>挂历还是空的<br/>载入演示或创建一项任务</div></div>` : groups.map(([date, items]) => `
-          <div class="day-group">
-            <div class="day-label">${dayName(date)}</div>
-            ${items.map((task) => renderTaskCard(task, selected?.id === task.id)).join("")}
+    <section class="panel bench" aria-label="任务工作台">
+      <div class="bench-bar">
+        <span class="bench-view">${icons.iconGrid()}表格视图${icons.iconChevron()}</span>
+        <span class="bench-tools">字段 · 筛选 · 排序</span>
+        <span class="bench-name">任务工作台 · <b>多维表格</b><span class="bench-count">${tasks.length} 条记录</span></span>
+        <span class="bench-actions">
+          <button class="btn soft" data-action="open-composer">＋ 新建场景</button>
+          <button class="btn primary" data-action="run-all" ${runnable ? "" : "disabled"}>
+            ${icons.iconPlay()} 全部运行${runnable ? ` · ${runnable}` : ""}
+          </button>
+        </span>
+      </div>
+
+      <div class="bench-scroll panel-scroll">
+        <div class="bench-head" role="row">
+          <span class="cell cell-case">${icons.fieldText()}用例</span>
+          <span class="cell cell-chain">${icons.fieldPerson()}派工链</span>
+          <span class="cell cell-graph">${icons.fieldFlow()}LangGraph 实时</span>
+          <span class="cell cell-result">${icons.fieldSelect()}结果</span>
+          <span class="cell cell-op"></span>
+        </div>
+        ${tasks.length === 0 ? renderBenchEmpty() : groups.map(([date, items]) => `
+          <div class="bench-group">
+            <div class="bench-group-head">${icons.fieldDate()}${escapeHtml(dayName(date))}<span>${items.length}</span></div>
+            ${items.map((task) => renderRecord(task, selected?.id === task.id)).join("")}
           </div>
         `).join("")}
       </div>
+
+      <p class="bench-foot">原型内模拟；上线后为飞书多维表格同一套字段，人机交互走飞书消息卡片。</p>
     </section>
   `;
 }
 
-function renderTaskCard(task: TaskRecord, selected: boolean): string {
-  const assignee = task.assignedAgent ? PERSONAS[task.assignedAgent] : null;
+function renderBenchEmpty(): string {
   return `
-    <button class="task-card ${selected ? "selected" : ""}" data-action="select-task" data-task-id="${task.id}">
-      <div class="task-top"><div><div class="task-expression scenario-expression">${escapeHtml(scenarioText(task))}</div><div class="task-title">${escapeHtml(task.title)}</div></div>${statusPill(task.status)}</div>
-      <div class="task-meta"><span class="agent-mini">${assignee ? `${assignee.emoji} ${assignee.name}` : "等待派工"}</span><span>步骤 ${Math.min(task.currentStepIndex + 1, task.steps.length)}/${task.steps.length}</span></div>
-    </button>
+    <div class="empty-state">
+      <div class="empty-icon">${icons.iconGrid()}</div>
+      <p>表里还没有记录</p>
+      <p class="empty-hint">点「载入三项演示」，或「＋ 新建场景」自己排一条。</p>
+    </div>
   `;
 }
 
-function renderDetailPanel(task: TaskRecord | null): string {
-  if (!task) return `<section class="panel detail-panel"><div class="empty-state"><div class="empty-icon">◇</div><div>选择任务后查看人物协作与状态图</div></div></section>`;
-  const running = runningIds.has(task.id);
+function renderRecord(task: TaskRecord, open: boolean): string {
   return `
-    <section class="panel detail-panel">
-      <div class="panel-header"><div><div class="eyebrow">Task room</div><h2>任务工作间</h2></div>${statusPill(task.status)}</div>
-      <div class="detail-body">
-        <div class="task-hero">
-          <div><div class="hero-label">当前步骤 ${task.currentStepIndex + 1} / ${task.steps.length}</div><div class="hero-expression">${escapeHtml(expressionText(task.expression))}</div></div>
-          <div class="hero-actions">
-            ${canStart(task.status) ? `<button class="btn primary" data-action="run-task" data-task-id="${task.id}" ${running ? "disabled" : ""}>${running ? `<span class="loading"></span> 运行中` : task.status === "retry_required" ? "创建新 session 重试" : "人工点击运行"}</button>` : ""}
-            ${task.status === "pending" && task.requestedAgent ? `<span class="eyebrow">人工指定 ${PERSONAS[task.requestedAgent].name}</span>` : ""}
-          </div>
-        </div>
-        ${renderStepProgress(task)}
-        <div class="facts">
-          <div class="fact"><div class="fact-label">Session</div><div class="fact-value" title="${task.sessionId}">${shortId(task.sessionId)}</div></div>
-          <div class="fact"><div class="fact-label">参与人物</div><div class="fact-value">${task.participants.map((id) => PERSONAS[id].name).join(" · ") || "尚未创建"}</div></div>
-          <div class="fact"><div class="fact-label">预算</div><div class="fact-value">${task.llmCallCount}/4 模型 · ${task.transitionCount}/8 状态</div></div>
-        </div>
-        ${renderGraph(task)}
-        ${renderOutcome(task)}
-        ${renderHumanCard(task)}
+    <div class="bench-record ${open ? "is-open" : ""}">
+      <div class="task-card bench-row" role="button" tabindex="0"
+           aria-expanded="${open}" data-action="select-task" data-task-id="${task.id}">
+        <span class="cell cell-case">
+          <b class="task-expression">${escapeHtml(scenarioText(task))}</b>
+          <small class="task-title">${escapeHtml(task.title)}</small>
+        </span>
+        <span class="cell cell-chain">${renderChain(task)}</span>
+        <span class="cell cell-graph">${renderRowGraph(task)}</span>
+        <span class="cell cell-result">
+          ${statusPill(task.status)}
+          ${task.result !== null && task.status === "completed" ? `<b class="cell-value">${formatNumber(task.result)}</b>` : ""}
+        </span>
+        <span class="cell cell-op">
+          ${runButton(task, false)}
+          <span class="row-caret" aria-hidden="true">${icons.iconChevron()}</span>
+        </span>
       </div>
-    </section>
+      ${open ? renderRecordDetail(task) : ""}
+    </div>
+  `;
+}
+
+/** 派工链 = 这个任务里员工之间的交接，一眼看到活在谁手里流转过。 */
+function renderChain(task: TaskRecord): string {
+  if (!task.participants.length) {
+    return `<span class="chain-empty">等待派工</span>`;
+  }
+  return `<span class="chain">${task.participants.map((id) => {
+    const persona = PERSONAS[id];
+    return `<span class="chain-node is-${persona.kind}" style="--accent:${persona.accent}"
+                  title="${escapeAttr(label(id))}">${persona.icon}<i>${escapeHtml(persona.grade)}</i></span>`;
+  }).join(`<span class="chain-arrow" aria-hidden="true"></span>`)}</span>`;
+}
+
+/** 这一行自己的 LangGraph 实例图。显示真实节点 id 和 thread，不是装饰性示意。 */
+function renderRowGraph(task: TaskRecord): string {
+  const states = rowNodeStates(task);
+  const workerId = task.assignedAgent === "mul-div" ? "mul_worker" : "add_worker";
+  const nodes = GRAPH_NODES.map((node, index) => {
+    const state = states[index]!;
+    const realId = node.key === "worker" ? workerId : node.key;
+    return `${index ? `<span class="lg-edge ${states[index - 1] === "done" ? "is-done" : ""}"></span>` : ""}
+      <span class="lg-node is-${state}" style="view-transition-name:lg-${task.id}-${node.key}"
+            title="${escapeAttr(realId)}">
+        <i></i><em>${node.short}</em>
+      </span>`;
+  }).join("");
+
+  return `
+    <span class="lg">
+      <span class="lg-track">${nodes}</span>
+      <span class="lg-meta">
+        <code class="lg-node-id">${escapeHtml(currentNodeId(task, workerId))}</code>
+        <code class="lg-thread">thread ${escapeHtml(shortId(task.sessionId))}</code>
+      </span>
+    </span>
+  `;
+}
+
+function currentNodeId(task: TaskRecord, workerId: string): string {
+  if (task.status === "pending") return "— 未启动";
+  if (task.status === "retry_required") return "— 需新 session";
+  if (isBlocked(task)) return "capability_guard ✗";
+  if (task.status === "needs_human") return "human_review";
+  if (isTerminal(task.status)) return "supervisor_close";
+  return task.currentNode === "add_worker" || task.currentNode === "mul_worker" ? workerId : task.currentNode;
+}
+
+function rowNodeStates(task: TaskRecord): NodeState[] {
+  // 越权被拦：守卫处终止，后面的节点保持空心——流程在哪儿断的要看得见
+  if (isBlocked(task)) return ["done", "blocked", "pending", "pending", "pending"];
+  if (task.status === "pending" || task.status === "retry_required") {
+    return ["pending", "pending", "pending", "pending", "pending"];
+  }
+  if (task.status === "needs_human") return ["done", "done", "done", "active", "pending"];
+  if (isTerminal(task.status)) {
+    const usedHuman = task.participants.includes("mul-div-human");
+    return ["done", "done", "done", usedHuman ? "done" : "pending", "done"];
+  }
+  const index = graphIndex(task);
+  return GRAPH_NODES.map((_, i) => (i < index ? "done" : i === index ? "active" : "pending"));
+}
+
+function isBlocked(task: TaskRecord): boolean {
+  return task.events.some((event) => event.title === "能力守卫拒绝越权" || event.title === "工具权限拒绝");
+}
+
+function runButton(task: TaskRecord, primary: boolean): string {
+  if (!canStart(task.status)) return "";
+  const busy = runningIds.has(task.id);
+  const text = busy ? "运行中" : task.status === "retry_required" ? "创建新 session 重试" : "人工点击运行";
+  const inner = busy ? `<span class="loading"></span>` : icons.iconPlay();
+  if (!primary) {
+    return `<button class="btn icon-btn" data-action="run-task" data-task-id="${task.id}"
+              ${busy ? "disabled" : ""} aria-label="运行此记录" title="运行">${inner}</button>`;
+  }
+  return `<button class="btn primary" data-action="run-task" data-task-id="${task.id}" ${busy ? "disabled" : ""}>
+            ${inner} ${text}
+          </button>`;
+}
+
+// ─────────────────────────────────────────────────────────── 展开的记录
+
+function renderRecordDetail(task: TaskRecord): string {
+  return `
+    <div class="bench-detail detail-panel">
+      <div class="rec-hero">
+        <div>
+          <div class="hero-label">当前步骤 ${Math.min(task.currentStepIndex + 1, task.steps.length)} / ${task.steps.length} ${statusPill(task.status)}</div>
+          <div class="hero-expression">${escapeHtml(expressionText(task.expression))}</div>
+        </div>
+        <div class="rec-actions">
+          ${task.status === "pending" && task.requestedAgent ? `<span class="rec-forced">人工指定 ${escapeHtml(label(task.requestedAgent))}</span>` : ""}
+          ${runButton(task, true)}
+        </div>
+      </div>
+
+      ${renderStepProgress(task)}
+
+      <div class="facts">
+        <div class="fact"><div class="fact-label">Session</div><div class="fact-value" title="${escapeAttr(task.sessionId)}">${escapeHtml(shortId(task.sessionId))}</div></div>
+        <div class="fact"><div class="fact-label">参与人物</div><div class="fact-value">${task.participants.map((id) => escapeHtml(PERSONAS[id].name)).join(" · ") || "尚未创建"}</div></div>
+        <div class="fact"><div class="fact-label">预算</div><div class="fact-value">${task.llmCallCount}/4 模型 · ${task.transitionCount}/8 状态</div></div>
+      </div>
+
+      ${renderInterception(task)}
+      ${renderOutcome(task)}
+      ${renderHumanCard(task)}
+      ${renderRecordLog(task)}
+    </div>
   `;
 }
 
@@ -261,28 +502,33 @@ function renderStepProgress(task: TaskRecord): string {
       ${task.steps.map((step, index) => `
         <div class="scenario-step status-${step.status} ${index === task.currentStepIndex ? "current" : ""}">
           <span class="scenario-step-index">${index + 1}</span>
-          <div><strong>${escapeHtml(expressionText(step.expression))}</strong><small>${step.assignedAgent ? PERSONAS[step.assignedAgent].name : step.requestedAgent ? `指定 ${PERSONAS[step.requestedAgent].name}` : "自动派工"}</small></div>
-          <span class="scenario-step-result">${step.result !== null ? formatNumber(step.result) : step.outcome === "invalid" ? "无效" : step.status === "failed" ? "失败" : step.status === "needs_human" ? "C1" : step.status === "completed" ? "完成" : "待执行"}</span>
+          <div>
+            <strong>${escapeHtml(expressionText(step.expression))}</strong>
+            <small>${step.assignedAgent ? escapeHtml(PERSONAS[step.assignedAgent].fn) : step.requestedAgent ? `指定 ${escapeHtml(PERSONAS[step.requestedAgent].name)}` : "自动派工"}</small>
+          </div>
+          <span class="scenario-step-result">${step.result !== null ? formatNumber(step.result)
+            : step.outcome === "invalid" ? "无效"
+            : step.status === "failed" ? "失败"
+            : step.status === "needs_human" ? "C1"
+            : step.status === "completed" ? "完成"
+            : step.status === "running" ? "进行中" : "待执行"}</span>
         </div>
       `).join("")}
     </div>
   `;
 }
 
-function renderGraph(task: TaskRecord): string {
-  const nodes = [
-    ["supervisor_intake", "阿监受理", "识别与派工"],
-    ["capability_guard", "能力守卫", "硬边界"],
-    [task.assignedAgent === "mul-div" ? "mul_worker" : "add_worker", task.assignedAgent ? PERSONAS[task.assignedAgent].name : "对应数字员工", "模块测试"],
-    ["human_review", "小乘 C1", "异常才进入"],
-    ["supervisor_close", "阿监收口", "完成记录"],
-  ] as const;
-  const activeIndex = graphIndex(task);
+/** 越权被拦是全场最有力的一击，值得一块整宽的、说清「谁强制的」的区域。 */
+function renderInterception(task: TaskRecord): string {
+  if (!isBlocked(task)) return "";
+  const event = task.events.find((e) => e.title === "能力守卫拒绝越权" || e.title === "工具权限拒绝");
   return `
-    <div class="graph-wrap">
-      <div class="graph-title"><span>LangGraph.js · ${escapeHtml(task.currentNode)}</span><span>thread ${shortId(task.sessionId)}</span></div>
-      <div class="graph-flow">
-        ${nodes.map(([id, name, sub], index) => `${index ? `<span class="graph-arrow">→</span>` : ""}<div class="graph-node ${isGraphActive(task, id) ? "active" : ""} ${index < activeIndex || isTerminal(task.status) ? "done" : ""}">${name}<span class="branch-label">${sub}</span></div>`).join("")}
+    <div class="interception">
+      <div class="interception-mark">${icons.iconBlocked()}</div>
+      <div>
+        <div class="interception-title">${escapeHtml(event?.title ?? "能力守卫拒绝越权")}</div>
+        <p class="interception-rule">${escapeHtml(event?.detail ?? task.error ?? "")}</p>
+        <p class="interception-note">由平台代码强制执行，不依赖模型自觉</p>
       </div>
     </div>
   `;
@@ -290,76 +536,293 @@ function renderGraph(task: TaskRecord): string {
 
 function renderOutcome(task: TaskRecord): string {
   if (task.result !== null && task.status === "completed") {
-    const outputs = task.steps.map((step) => `${expressionText(step.expression)} = ${step.result === null ? step.outcome === "invalid" ? "无效" : "—" : formatNumber(step.result)}`).join("；");
-    return `<div class="result-box"><div class="eyebrow">Scenario completed · ${task.steps.length} steps</div><div class="result-number">${formatNumber(task.result)}</div><div class="result-copy">${escapeHtml(outputs)}。阿监已完成整个场景收口。</div></div>`;
+    const outputs = task.steps
+      .map((step) => `${expressionText(step.expression)} = ${step.result === null ? (step.outcome === "invalid" ? "无效" : "—") : formatNumber(step.result)}`)
+      .join("；");
+    return `<div class="result-box">
+      <div class="eyebrow">场景收口 · ${task.steps.length} 个步骤</div>
+      <div class="result-number">${formatNumber(task.result)}</div>
+      <div class="result-copy">${escapeHtml(outputs)}。${escapeHtml(label("supervisor"))} 已完成整个场景收口。</div>
+    </div>`;
   }
   if (task.outcome === "invalid") {
-    return `<div class="result-box"><div class="eyebrow">C1 decision</div><div class="result-number">无效测试输入</div><div class="result-copy">小乘 C1 确认该用例不再进入模块执行，测试正常收口。</div></div>`;
+    return `<div class="result-box">
+      <div class="eyebrow">C1 判定</div>
+      <div class="result-number">无效测试输入</div>
+      <div class="result-copy">${escapeHtml(label("mul-div-human"))} 确认该用例不再进入模块执行，测试正常收口。</div>
+    </div>`;
   }
-  if (task.error && task.status !== "needs_human") {
-    return `<div class="result-box error"><div class="eyebrow">Stopped</div><div class="result-copy">${escapeHtml(task.error)}</div></div>`;
+  if (task.error && task.status !== "needs_human" && !isBlocked(task)) {
+    return `<div class="result-box error">
+      <div class="eyebrow">已停止</div>
+      <div class="result-copy">${escapeHtml(task.error)}</div>
+    </div>`;
   }
   return "";
 }
 
+/** 人机交互按上线后的真实形态呈现：一张推送到飞书的消息卡片。 */
 function renderHumanCard(task: TaskRecord): string {
   if (task.status !== "needs_human" || !task.humanRequest) return "";
+  const persona = PERSONAS["mul-div-human"];
+  const worker = task.assignedAgent ? label(task.assignedAgent) : label("mul-div");
   return `
-    <div class="human-card">
-      <div class="eyebrow">小乘 C1 · Carbon in the loop</div>
-      <h3>${escapeHtml(task.humanRequest.question)}</h3>
-      <p>${escapeHtml(task.humanRequest.detail)}</p>
-      <div class="human-actions">
-        <button class="btn soft tiny" data-action="human-invalid" data-task-id="${task.id}">标记无效测试输入</button>
-        <button class="btn danger tiny" data-action="human-cancel" data-task-id="${task.id}">取消测试用例</button>
+    <div class="lark">
+      <div class="lark-sender">
+        <span class="lark-bot">${icons.iconBot()}</span>
+        <b>测试机器人</b>
+        <time>${escapeHtml(formatTime(new Date().toISOString()))}</time>
       </div>
-      <form class="edit-row" data-form="human-edit" data-task-id="${task.id}">
-        <input class="input" name="left" type="number" step="any" value="${task.expression.left}" required />
-        <select class="input" name="operator"><option ${task.expression.operator === "+" ? "selected" : ""}>+</option><option ${task.expression.operator === "-" ? "selected" : ""}>-</option><option ${task.expression.operator === "×" ? "selected" : ""}>×</option><option ${task.expression.operator === "÷" ? "selected" : ""}>÷</option></select>
-        <input class="input" name="right" type="number" step="any" value="${task.expression.right || 2}" required />
-        <button class="btn primary tiny" type="submit">修改后继续</button>
-      </form>
+      <div class="human-card lark-card">
+        <div class="lark-card-head">
+          ${icons.iconWarning()}<span>测试异常待判定</span>
+        </div>
+        <div class="lark-card-body">
+          <div class="eyebrow lark-eyebrow">${escapeHtml(label("mul-div-human"))} · Carbon in the loop</div>
+          <div class="lark-expression">${escapeHtml(expressionText(task.expression))}</div>
+          <dl class="lark-fields">
+            <div><dt>模块</dt><dd>${escapeHtml(persona.operators.join(" / "))}</dd></div>
+            <div><dt>执行人</dt><dd>${escapeHtml(worker)}</dd></div>
+            <div><dt>异常</dt><dd>${escapeHtml(task.humanRequest.detail)}</dd></div>
+            <div><dt>待办</dt><dd>${escapeHtml(task.humanRequest.question)}</dd></div>
+          </dl>
+          <form class="lark-edit edit-row" data-form="human-edit" data-task-id="${task.id}">
+            <label class="lark-edit-label">修改用例</label>
+            <div class="lark-edit-row">
+              <input class="input" name="left" type="number" step="any" value="${task.expression.left}" required aria-label="左值" />
+              <select class="input" name="operator" aria-label="运算">
+                ${(["+", "-", "×", "÷"] as const).map((op) => `<option ${task.expression.operator === op ? "selected" : ""}>${op}</option>`).join("")}
+              </select>
+              <input class="input" name="right" type="number" step="any" value="${task.expression.right || 2}" required aria-label="右值" />
+              <button class="btn primary" type="submit">修改后继续</button>
+            </div>
+          </form>
+          <div class="human-actions lark-actions">
+            <button class="btn soft" data-action="human-invalid" data-task-id="${task.id}">标记无效测试输入</button>
+            <button class="btn danger" data-action="human-cancel" data-task-id="${task.id}">取消测试用例</button>
+          </div>
+        </div>
+      </div>
+      <p class="lark-note">上线后由飞书机器人推送给责任人，可直接在飞书内完成处置。</p>
     </div>
   `;
 }
 
-function renderTimelinePanel(task: TaskRecord | null): string {
+const TONE_LABEL: Record<TimelineEvent["tone"], string> = {
+  neutral: "记录", info: "进行", success: "成功", warning: "警示", danger: "拦截",
+};
+
+function renderRecordLog(task: TaskRecord): string {
   return `
-    <section class="panel timeline-panel">
-      <div class="panel-header"><div><div class="eyebrow">Shared table</div><h2>互动与流转记录</h2></div></div>
-      <div class="panel-scroll">
-        ${!task ? `<div class="empty-state">这里会记录人物之间的结构化交接，未来可映射到飞书消息卡片。</div>` : `<div class="timeline">${[...task.events].reverse().map(renderEvent).join("")}</div>`}
+    <div class="timeline-panel log">
+      <div class="log-head">
+        <span class="cell log-time">${icons.fieldDate()}时间</span>
+        <span class="cell log-actor">${icons.fieldPerson()}执行人</span>
+        <span class="cell log-act">${icons.fieldText()}动作</span>
+        <span class="cell log-tone">${icons.fieldSelect()}结果</span>
       </div>
-    </section>
+      <div class="log-body">
+        ${[...task.events].reverse().map(renderLogRow).join("")}
+      </div>
+    </div>
   `;
 }
 
-function renderEvent(event: TimelineEvent): string {
-  const actorName = event.actor === "human" ? "挂历操作者" : event.actor === "platform" ? "平台" : PERSONAS[event.actor].name;
+function renderLogRow(event: TimelineEvent): string {
+  const actor = event.actor === "human"
+    ? { name: "挂历操作者", icon: icons.iconCarbon(14), accent: "#6E7972", kind: "carbon" }
+    : event.actor === "platform"
+      ? { name: "平台", icon: icons.iconPlatform(14), accent: "#3C4A54", kind: "platform" }
+      : { name: label(event.actor), icon: PERSONAS[event.actor].icon, accent: PERSONAS[event.actor].accent, kind: PERSONAS[event.actor].kind };
+
   return `
-    <article class="event event-${event.tone}">
-      <span class="event-dot"></span>
-      <div class="event-head"><span class="event-title">${escapeHtml(event.title)}</span><time class="event-time">${formatTime(event.at)}</time></div>
-      <div class="event-detail">${escapeHtml(event.detail)}</div>
-      <span class="actor-tag">${actorName}</span>
-    </article>
+    <div class="log-row event-${event.tone}">
+      <span class="cell log-time"><time>${escapeHtml(formatTime(event.at))}</time></span>
+      <span class="cell log-actor">
+        <span class="person-chip is-${actor.kind}" style="--accent:${actor.accent}">${actor.icon}</span>
+        <span class="person-name">${escapeHtml(actor.name)}</span>
+      </span>
+      <span class="cell log-act">
+        <b>${escapeHtml(event.title)}</b>
+        <small>${escapeHtml(event.detail)}</small>
+      </span>
+      <span class="cell log-tone"><span class="tone-tag tone-${event.tone}">${TONE_LABEL[event.tone]}</span></span>
+    </div>
   `;
 }
 
-function bindEvents(): void {
-  document.querySelectorAll<HTMLElement>("[data-action]").forEach((element) => {
-    element.addEventListener("click", handleAction);
-  });
-  const taskForm = document.querySelector<HTMLFormElement>("#task-form");
-  taskForm?.addEventListener("submit", handleCreateTask);
-  taskForm?.addEventListener("click", handleComposerAction);
-  document.querySelector<HTMLFormElement>("#settings-form")?.addEventListener("submit", handleSettings);
-  document.querySelectorAll<HTMLFormElement>("[data-form='human-edit']").forEach((form) => form.addEventListener("submit", handleHumanEdit));
+// ─────────────────────────────────────────────────────────── 抽屉（常驻 #app 之外）
+
+function renderOverlays(): void {
+  overlays.innerHTML = `
+    <dialog id="composer-dialog" class="sheet">
+      <form id="task-form" method="dialog">
+        <header class="sheet-head">
+          <div><div class="eyebrow">新建记录</div><h2>添加多步骤测试场景</h2></div>
+          <button class="btn icon-btn" type="button" data-action="close-sheet" aria-label="关闭">✕</button>
+        </header>
+        <div class="sheet-body">
+          <p class="sheet-hint">步骤按顺序执行，可跨 S0 / S1 / C1。除零步骤才会进入碳基员工。</p>
+          <div class="scenario-meta">
+            <div class="field"><label for="f-title">场景名称</label><input class="input" id="f-title" name="title" value="跨模块回归场景" required /></div>
+            <div class="field"><label for="f-date">计划日期</label><input class="input" id="f-date" name="plannedFor" type="date" value="${todayIso()}" required /></div>
+          </div>
+          <div class="step-editor-head"><span>测试步骤</span><span id="step-count">2 steps</span></div>
+          <div class="step-editor" id="step-editor">
+            ${renderStepEditor(0, { left: 3, operator: "+", right: 5 }, null)}
+            ${renderStepEditor(1, { left: 7, operator: "÷", right: 4 }, null)}
+          </div>
+          <button class="btn soft" type="button" data-composer-action="add-step">＋ 添加步骤</button>
+        </div>
+        <footer class="sheet-foot">
+          <button class="btn" type="button" data-action="close-sheet">取消</button>
+          <button class="btn primary" type="submit">场景加入挂历</button>
+        </footer>
+      </form>
+    </dialog>
+
+    <dialog id="settings-dialog" class="sheet">
+      <form id="settings-form" method="dialog">
+        <header class="sheet-head">
+          <div><div class="eyebrow">Runtime</div><h2>模型连接设置</h2></div>
+          <button class="btn icon-btn" type="button" data-action="close-sheet" aria-label="关闭">✕</button>
+        </header>
+        <div class="sheet-body">
+          <div class="settings-grid">
+            <div class="field">
+              <label for="proxy-mode">运行模式</label>
+              <select class="input" id="proxy-mode" name="mode">
+                <option value="demo" ${settings.mode === "demo" ? "selected" : ""}>本地演示</option>
+                <option value="proxy" ${settings.mode === "proxy" ? "selected" : ""}>OpenAI-compatible API</option>
+              </select>
+            </div>
+            <div class="field"><label for="proxy-url">API 地址</label><input class="input" id="proxy-url" name="baseUrl" placeholder="${OPENROUTER_BASE_URL}" value="${escapeAttr(settings.baseUrl)}" /></div>
+            <div class="field"><label for="proxy-model">模型名</label><input class="input" id="proxy-model" name="model" placeholder="${OPENROUTER_DEFAULT_MODEL}" value="${escapeAttr(settings.model)}" /></div>
+            <div class="field"><label for="proxy-token">API Key（可选）</label><input class="input" id="proxy-token" name="apiKey" type="password" autocomplete="off" placeholder="内网免鉴权模型可留空" value="${escapeAttr(settings.apiKey)}" /></div>
+          </div>
+          <p class="sheet-note">演示默认走<b>本地确定性代理</b>，不联网、不产生模型费用。换成自有 OpenAI-compatible 服务时只改地址和模型名，工作流与能力守卫都不用动。</p>
+        </div>
+        <footer class="sheet-foot">
+          <button class="btn" type="button" data-action="close-sheet">取消</button>
+          <button class="btn primary" type="submit">保存并重载人物</button>
+        </footer>
+      </form>
+    </dialog>
+
+    <dialog id="confirm-clear-dialog" class="sheet is-narrow">
+      <header class="sheet-head"><div><h2>清空所有记录？</h2></div></header>
+      <div class="sheet-body"><p class="sheet-note">将删除本浏览器内全部测试场景与流转记录，此操作不可撤销。</p></div>
+      <footer class="sheet-foot">
+        <button class="btn" type="button" data-action="close-sheet">取消</button>
+        <button class="btn danger" type="button" data-action="confirm-clear">确认清空</button>
+      </footer>
+    </dialog>
+  `;
 }
 
-function handleComposerAction(event: MouseEvent): void {
-  const button = (event.target as HTMLElement).closest<HTMLButtonElement>("[data-composer-action]");
-  if (!button) return;
+function renderStepEditor(index: number, expression: Expression = { left: 1, operator: "+", right: 1 }, requestedAgent: AgentId | null = null): string {
+  return `
+    <div class="step-editor-row" data-step-row>
+      <span class="step-number">${index + 1}</span>
+      <div class="field"><label>左值</label><input class="input" name="stepLeft" type="number" step="any" value="${expression.left}" required /></div>
+      <div class="field"><label>运算</label><select class="input" name="stepOperator">${(["+", "-", "×", "÷"] as const).map((op) => `<option ${op === expression.operator ? "selected" : ""}>${op}</option>`).join("")}</select></div>
+      <div class="field"><label>右值</label><input class="input" name="stepRight" type="number" step="any" value="${expression.right}" required /></div>
+      <div class="field"><label>派工边界</label><select class="input" name="stepRequestedAgent">
+        <option value="">阿监自动派工</option>
+        <option value="add-sub" ${requestedAgent === "add-sub" ? "selected" : ""}>强制小加 S0</option>
+        <option value="mul-div" ${requestedAgent === "mul-div" ? "selected" : ""}>强制小乘 S1</option>
+      </select></div>
+      <button class="step-remove" type="button" data-composer-action="remove-step" aria-label="删除步骤 ${index + 1}">✕</button>
+    </div>
+  `;
+}
+
+function openSheet(name: "composer" | "settings" | "confirm-clear"): void {
+  renderOverlays();
+  document.querySelector<HTMLDialogElement>(`#${name}-dialog`)?.showModal();
+}
+
+function closeSheets(): void {
+  overlays.querySelectorAll<HTMLDialogElement>("dialog[open]").forEach((sheet) => sheet.close());
+}
+
+// ─────────────────────────────────────────────────────────── 事件（boot 时绑定一次）
+
+/**
+ * 全局委托，只绑定一次。
+ * 之前每次渲染都重新逐个绑定，一旦有元素常驻 #app 之外（抽屉、toast），
+ * 就会每渲染一次叠加一个监听器——点一下按钮会触发 N 次。
+ */
+function bindGlobalEvents(): void {
+  document.addEventListener("click", (event) => {
+    const target = event.target as HTMLElement;
+    const composer = target.closest<HTMLElement>("[data-composer-action]");
+    if (composer) return runComposerAction(composer);
+    const action = target.closest<HTMLElement>("[data-action]");
+    if (action) return runAction(action);
+  });
+
+  document.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    const row = (event.target as HTMLElement).closest<HTMLElement>(".bench-row[data-action]");
+    if (!row) return;
+    event.preventDefault();
+    runAction(row);
+  });
+
+  document.addEventListener("submit", (event) => {
+    const form = event.target as HTMLFormElement;
+    if (form.id === "task-form") return handleCreateTask(event as SubmitEvent);
+    if (form.id === "settings-form") return handleSettings(event as SubmitEvent);
+    if (form.dataset.form === "human-edit") return handleHumanEdit(event as SubmitEvent);
+  });
+}
+
+function runAction(element: HTMLElement): void {
+  const action = element.dataset.action;
+  const taskId = element.dataset.taskId;
+  switch (action) {
+    case "select-task":
+      if (!taskId) return;
+      selectedTaskId = selectedTaskId === taskId ? null : taskId;
+      return renderApp();
+    case "run-task":
+      if (taskId) void runTask(taskId);
+      return;
+    case "run-all":
+      return runAll();
+    case "seed-demo":
+      return seedDemo();
+    case "seed-boundary":
+      return addBoundaryDemo();
+    case "human-invalid":
+      if (taskId) void resumeTask(taskId, { action: "mark_invalid" });
+      return;
+    case "human-cancel":
+      if (taskId) void resumeTask(taskId, { action: "cancel" });
+      return;
+    case "open-composer":
+      return openSheet("composer");
+    case "open-settings":
+      return openSheet("settings");
+    case "clear-all":
+      return openSheet("confirm-clear");
+    case "confirm-clear":
+      closeSheets();
+      tasks = [];
+      selectedTaskId = null;
+      clearTasks();
+      runtime = createRuntime();
+      renderApp();
+      return showToast("已清空全部记录。");
+    case "close-sheet":
+      return closeSheets();
+    default:
+      return;
+  }
+}
+
+function runComposerAction(button: HTMLElement): void {
   const editor = document.querySelector<HTMLDivElement>("#step-editor");
   if (!editor) return;
   if (button.dataset.composerAction === "add-step") {
@@ -385,37 +848,9 @@ function renumberStepEditors(editor: HTMLElement): void {
   if (count) count.textContent = `${rows.length} steps`;
 }
 
-function handleAction(event: Event): void {
-  const button = event.currentTarget as HTMLElement;
-  const action = button.dataset.action;
-  const taskId = button.dataset.taskId;
-  if (action === "select-task" && taskId) {
-    selectedTaskId = taskId;
-    renderApp();
-  } else if (action === "run-task" && taskId) {
-    void runTask(taskId);
-  } else if (action === "seed-demo") {
-    seedDemo();
-  } else if (action === "seed-boundary") {
-    addBoundaryDemo();
-  } else if (action === "human-invalid" && taskId) {
-    void resumeTask(taskId, { action: "mark_invalid" });
-  } else if (action === "human-cancel" && taskId) {
-    void resumeTask(taskId, { action: "cancel" });
-  } else if (action === "clear-all") {
-    if (confirm("清空所有本地任务与互动记录？此操作不可撤销。")) {
-      tasks = [];
-      selectedTaskId = null;
-      clearTasks();
-      runtime = createRuntime();
-      renderApp();
-    }
-  }
-}
-
 function handleCreateTask(event: SubmitEvent): void {
   event.preventDefault();
-  const form = event.currentTarget as HTMLFormElement;
+  const form = event.target as HTMLFormElement;
   const data = new FormData(form);
   const steps = parseScenarioSteps(data);
   if (!steps) return showToast("请检查每一个测试步骤。", true);
@@ -423,13 +858,14 @@ function handleCreateTask(event: SubmitEvent): void {
   const task = createTask(steps, String(data.get("plannedFor")), title || "手动创建测试场景");
   tasks = [task, ...tasks];
   selectedTaskId = task.id;
+  closeSheets();
   persistAndRender();
   showToast(`包含 ${steps.length} 个步骤的测试场景已加入挂历。`);
 }
 
 function handleSettings(event: SubmitEvent): void {
   event.preventDefault();
-  const data = new FormData(event.currentTarget as HTMLFormElement);
+  const data = new FormData(event.target as HTMLFormElement);
   const parsed = ProxySettingsSchema.safeParse({
     mode: data.get("mode"),
     baseUrl: String(data.get("baseUrl") ?? "").trim(),
@@ -444,17 +880,36 @@ function handleSettings(event: SubmitEvent): void {
   settings = parsed.data;
   saveSettings(settings);
   runtime = createRuntime();
+  closeSheets();
   persistAndRender();
-  showToast("人物已使用新模型设置重新加载。 ");
+  showToast("人物已使用新模型设置重新加载。");
 }
 
 function handleHumanEdit(event: SubmitEvent): void {
   event.preventDefault();
-  const form = event.currentTarget as HTMLFormElement;
+  const form = event.target as HTMLFormElement;
   const expression = parseExpression(new FormData(form));
   const taskId = form.dataset.taskId;
   if (!expression || !taskId) return showToast("修改后的表达式无效。", true);
   void resumeTask(taskId, { action: "edit", expression });
+}
+
+// ─────────────────────────────────────────────────────────── 运行
+
+function runAll(): void {
+  const targets = tasks.filter((task) => canStart(task.status) && !runningIds.has(task.id));
+  if (!targets.length) return showToast("没有待运行的记录。", true);
+  targets.forEach((task) => void runTask(task.id));
+  showToast(`${targets.length} 个任务已在各自的 session 中并发启动。`);
+}
+
+/** 逐节点回调：只重绘不落盘，避免每一帧都写 localStorage。 */
+function stepListener(taskId: string): StepListener {
+  return (snapshot) => {
+    if (!tasks.some((task) => task.id === taskId)) return;
+    replaceTask(syncActiveStep(snapshot));
+    renderApp();
+  };
 }
 
 async function runTask(taskId: string): Promise<void> {
@@ -507,11 +962,14 @@ async function runTask(taskId: string): Promise<void> {
   });
   replaceTask(task);
   persistAndRender();
+  const onStep = stepListener(taskId);
   try {
-    const firstResult = syncActiveStep(await runtime.start(task));
-    const result = await continueScenario(firstResult);
+    const firstResult = syncActiveStep(await runtime.start(task, onStep));
+    const result = await continueScenario(firstResult, onStep);
     replaceTask(result);
-    showToast(result.status === "needs_human" ? `步骤 ${result.currentStepIndex + 1} 已暂停，等待小乘 C1。` : "测试场景运行结束。 ");
+    showToast(result.status === "needs_human"
+      ? `步骤 ${result.currentStepIndex + 1} 已暂停，等待${label("mul-div-human")}。`
+      : `${result.title} 运行结束。`);
   } catch (error) {
     replaceTask({
       ...task,
@@ -534,11 +992,12 @@ async function resumeTask(taskId: string, reply: HumanReply): Promise<void> {
   if (!task || task.status !== "needs_human" || runningIds.has(taskId)) return;
   runningIds.add(taskId);
   renderApp();
+  const onStep = stepListener(taskId);
   try {
-    const resumed = syncActiveStep(await runtime.resume(task, reply));
-    const result = await continueScenario(resumed);
+    const resumed = syncActiveStep(await runtime.resume(task, reply, onStep));
+    const result = await continueScenario(resumed, onStep);
     replaceTask(result);
-    showToast("小乘 C1 的处理已写入原 session，场景继续。 ");
+    showToast(`${label("mul-div-human")} 的处理已写入原 session，场景继续。`);
   } catch (error) {
     replaceTask({
       ...task,
@@ -556,13 +1015,13 @@ async function resumeTask(taskId: string, reply: HumanReply): Promise<void> {
   }
 }
 
-async function continueScenario(initial: TaskRecord): Promise<TaskRecord> {
+async function continueScenario(initial: TaskRecord, onStep: StepListener): Promise<TaskRecord> {
   let task = initial;
   while (task.status === "completed" && task.currentStepIndex < task.steps.length - 1) {
     task = advanceToNextStep(task);
     replaceTask(task);
     persistAndRender();
-    task = syncActiveStep(await runtime.start(task));
+    task = syncActiveStep(await runtime.start(task, onStep));
   }
   return task;
 }
@@ -607,11 +1066,13 @@ function advanceToNextStep(task: TaskRecord): TaskRecord {
     retryCount: next.retryCount,
     events: [
       ...task.events,
-      makeEvent("supervisor", "阿监推进下一步骤", `开始步骤 ${nextIndex + 1}/${task.steps.length}：${expressionText(next.expression)}。`, "info"),
+      makeEvent("supervisor", `${label("supervisor")}推进下一步骤`, `开始步骤 ${nextIndex + 1}/${task.steps.length}：${expressionText(next.expression)}。`, "info"),
     ],
     updatedAt: new Date().toISOString(),
   };
 }
+
+// ─────────────────────────────────────────────────────────── 数据
 
 function seedDemo(): void {
   const today = todayIso();
@@ -624,7 +1085,7 @@ function seedDemo(): void {
   tasks = [...seeded, ...tasks];
   selectedTaskId = seeded[0]!.id;
   persistAndRender();
-  showToast("三项模块测试用例已加入挂历。 ");
+  showToast("三项模块测试用例已加入挂历。");
 }
 
 function addBoundaryDemo(): void {
@@ -632,7 +1093,7 @@ function addBoundaryDemo(): void {
   tasks = [task, ...tasks];
   selectedTaskId = task.id;
   persistAndRender();
-  showToast("已创建一项故意交给小加 S0 的乘法模块测试用例。 ");
+  showToast(`已创建一项故意交给${label("add-sub")}的乘法模块测试用例。`);
 }
 
 function createTask(
@@ -746,12 +1207,14 @@ function groupTasksByDay(records: TaskRecord[]): Array<[string, TaskRecord[]]> {
   return [...groups.entries()];
 }
 
+// ─────────────────────────────────────────────────────────── 小工具
+
 function statusPill(status: TaskStatus): string {
-  const label: Record<TaskStatus, string> = {
+  const text: Record<TaskStatus, string> = {
     pending: "待运行", running: "运行中", needs_human: "等待人工", completed: "已完成",
     failed: "已失败", cancelled: "已取消", retry_required: "需要重试",
   };
-  return `<span class="status-pill status-${status}">${label[status]}</span>`;
+  return `<span class="status-pill status-${status}">${text[status]}</span>`;
 }
 
 function graphIndex(task: TaskRecord): number {
@@ -761,12 +1224,6 @@ function graphIndex(task: TaskRecord): number {
   if (task.currentNode === "human_review" || task.status === "needs_human") return 3;
   if (isTerminal(task.status)) return 4;
   return -1;
-}
-
-function isGraphActive(task: TaskRecord, node: string): boolean {
-  if (task.status === "needs_human") return node === "human_review";
-  if (isTerminal(task.status)) return node === "supervisor_close";
-  return task.currentNode === node;
 }
 
 function canStart(status: TaskStatus): boolean { return status === "pending" || status === "retry_required"; }
@@ -805,5 +1262,12 @@ function showToast(message: string, error = false): void {
   toast.className = `toast ${error ? "error" : ""}`;
   toast.textContent = message;
   stack.append(toast);
-  setTimeout(() => toast.remove(), 3200);
+  setTimeout(() => toast.remove(), 3600);
 }
+
+// ─────────────────────────────────────────────────────────── 启动
+// 必须放在模块末尾：reduced-motion 下 paint() 同步执行，
+// 若在 const 声明（SOP_STEPS 等）之前调用会踩 TDZ。
+
+bindGlobalEvents();
+renderApp();
